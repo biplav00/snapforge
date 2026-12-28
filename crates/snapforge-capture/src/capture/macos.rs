@@ -168,7 +168,7 @@ fn display_scale(display_id: u32) -> Option<f64> {
         let pixel_w = CGDisplayModeGetPixelWidth(mode);
         let point_w = CGDisplayModeGetWidth(mode);
         CGDisplayModeRelease(mode);
-        (point_w != 0 && pixel_w != 0).then(|| pixel_w as f64 / point_w as f64)
+        (point_w != 0 && pixel_w != 0).then_some(pixel_w as f64 / point_w as f64)
     }
 }
 

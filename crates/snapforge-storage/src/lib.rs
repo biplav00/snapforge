@@ -62,7 +62,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// user's only copy. The original is *renamed*, not copied, so the next load
 /// sees no file and the same bad bytes are never backed up twice.
 pub(crate) fn backup_file(path: &Path) -> std::io::Result<PathBuf> {
-    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let ts = jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S");
     let base = format!(
         "{}.bak-{}",
         path.file_name()

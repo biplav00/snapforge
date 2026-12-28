@@ -58,8 +58,7 @@ pub(crate) fn claim_unique_path(path: &std::path::Path) -> std::io::Result<std::
     }
     let stem = path
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     let ext = path
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()));

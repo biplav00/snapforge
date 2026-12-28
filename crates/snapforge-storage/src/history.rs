@@ -267,7 +267,10 @@ impl ScreenshotHistory {
         let thumb_path = thumb_dir.join(format!("{stem}_{hash:016x}_thumb.png"));
         let entry = HistoryEntry {
             path: image_path.to_string(),
-            timestamp: chrono::Local::now().to_rfc3339(),
+            // History is sorted by this text, so keep the format older entries have.
+            timestamp: jiff::ZonedDateTime::now()
+                .strftime("%Y-%m-%dT%H:%M:%S%.6f%:z")
+                .to_string(),
             thumbnail_path: thumb_path.display().to_string(),
         };
 
@@ -515,6 +518,25 @@ mod tests {
         drop(f);
         let s = path.to_str().unwrap().to_string();
         (dir, s)
+    }
+
+    // Entries written before the switch to jiff look like the literal below, and
+    // the list is sorted as text, so new ones must have the same shape.
+    #[test]
+    fn new_timestamps_match_older_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("a.png");
+        image::RgbaImage::new(2, 2).save(&img).unwrap();
+        ScreenshotHistory::add_entry_in(dir.path(), img.to_str().unwrap()).unwrap();
+        let hist = ScreenshotHistory::load_from(&ScreenshotHistory::history_path_in(dir.path()));
+        let shape = |s: &str| {
+            s.replace('-', "+")
+                .chars()
+                .map(|c| if c.is_ascii_digit() { '0' } else { c })
+                .collect::<String>()
+        };
+        let ts = &hist.unwrap().entries[0].timestamp;
+        assert_eq!(shape(ts), shape("2026-12-01T09:08:07.123456+05:45"));
     }
 
     #[test]

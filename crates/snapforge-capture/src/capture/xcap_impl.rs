@@ -1,4 +1,4 @@
-//! Non-macOS capture backend built on `xcap` 0.9.
+//! Non-macOS capture backend built on `xcap`.
 //!
 //! NOTE (units): `xcap::Monitor` reports `x/y/width/height` in the platform's
 //! native desktop units (physical pixels on X11/Windows), while
