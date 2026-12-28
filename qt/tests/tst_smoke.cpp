@@ -65,6 +65,8 @@ void TestSmoke::configToHotkeys_roundTrip() {
     for (const auto &a : shortcuts::kGlobalActions) {
         const QString key = QString::fromLatin1(a.actionKey);
         const QString chord = shortcuts::chord(key);
+        if (key == QLatin1String("preferences") && chord.isEmpty())
+            continue; // unbound by default
         QVERIFY2(!chord.isEmpty(), qPrintable(key));
 
         QVERIFY2(!shortcuts::glyphs(chord).isEmpty(), qPrintable(chord));

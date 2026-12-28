@@ -41,6 +41,18 @@ fn lenient_jpg_quality<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::
     lenient_or(d, || AppConfig::default().jpg_quality)
 }
 
+fn lenient_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    lenient_or(d, || true)
+}
+
+fn lenient_save_directory<'de, D: serde::Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+    lenient_or(d, default_save_directory)
+}
+
+fn lenient_filename_pattern<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    lenient_or(d, || DEFAULT_FILENAME_PATTERN.to_string())
+}
+
 fn lenient_fps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     lenient_or(d, || RecordingConfig::default().fps)
 }
@@ -88,6 +100,7 @@ pub struct RecordingConfig {
     pub quality: RecordingQuality,
     // Persist the "show clicks while recording" toggle. Without this field serde
     // silently dropped the key on every save, so the checkbox never stuck.
+    #[serde(deserialize_with = "lenient")]
     pub show_clicks: bool,
 }
 
@@ -104,81 +117,14 @@ impl Default for RecordingConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct HotkeyBindings {
-    // Global shortcuts
-    pub screenshot: String,
-    pub capture_last_region: String,
-    pub record_screen: String,
-    pub open_history: String,
-    pub open_preferences: String,
-    // Annotation tool shortcuts
-    pub tool_arrow: String,
-    pub tool_rect: String,
-    pub tool_circle: String,
-    pub tool_line: String,
-    pub tool_dottedline: String,
-    pub tool_freehand: String,
-    pub tool_text: String,
-    pub tool_highlight: String,
-    pub tool_blur: String,
-    pub tool_steps: String,
-    pub tool_callout: String,
-    pub tool_colorpicker: String,
-    pub tool_measure: String,
-    // Size shortcuts
-    pub size_small: String,
-    pub size_medium: String,
-    pub size_large: String,
-    // Overlay action shortcuts
-    pub action_save: String,
-    pub action_copy: String,
-    pub action_undo: String,
-    pub action_redo: String,
-    pub action_cancel: String,
-    pub action_forcequit: String,
-}
-
-impl Default for HotkeyBindings {
-    fn default() -> Self {
-        Self {
-            screenshot: "CmdOrCtrl+Shift+S".to_string(),
-            capture_last_region: "CmdOrCtrl+Shift+L".to_string(),
-            record_screen: "CmdOrCtrl+Shift+R".to_string(),
-            open_history: "CmdOrCtrl+Shift+H".to_string(),
-            open_preferences: "CmdOrCtrl+Comma".to_string(),
-            tool_arrow: "A".to_string(),
-            tool_rect: "R".to_string(),
-            tool_circle: "C".to_string(),
-            tool_line: "L".to_string(),
-            tool_dottedline: "D".to_string(),
-            tool_freehand: "F".to_string(),
-            tool_text: "T".to_string(),
-            tool_highlight: "H".to_string(),
-            tool_blur: "B".to_string(),
-            tool_steps: "N".to_string(),
-            tool_callout: "K".to_string(),
-            tool_colorpicker: "I".to_string(),
-            tool_measure: "M".to_string(),
-            size_small: "1".to_string(),
-            size_medium: "2".to_string(),
-            size_large: "3".to_string(),
-            action_save: "CmdOrCtrl+S".to_string(),
-            action_copy: "CmdOrCtrl+C".to_string(),
-            action_undo: "CmdOrCtrl+Z".to_string(),
-            action_redo: "CmdOrCtrl+Shift+Z".to_string(),
-            action_cancel: "Escape".to_string(),
-            action_forcequit: "Cmd+Shift+C".to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct AppConfig {
+    #[serde(deserialize_with = "lenient_save_directory")]
     pub save_directory: PathBuf,
+    #[serde(deserialize_with = "lenient_true")]
     pub auto_copy_clipboard: bool,
+    #[serde(deserialize_with = "lenient_true")]
     pub show_notification: bool,
-    pub launch_at_startup: bool,
+    #[serde(deserialize_with = "lenient")]
     pub remember_last_region: bool,
     #[serde(deserialize_with = "lenient")]
     pub last_region: Option<LastRegion>,
@@ -186,8 +132,9 @@ pub struct AppConfig {
     pub screenshot_format: CaptureFormat,
     #[serde(deserialize_with = "lenient_jpg_quality")]
     pub jpg_quality: u8,
+    #[serde(deserialize_with = "lenient_filename_pattern")]
     pub filename_pattern: String,
-    pub hotkey_bindings: HotkeyBindings,
+    #[serde(deserialize_with = "lenient")]
     pub recording: RecordingConfig,
     /// Catch-all for fields the Qt frontend persists that Rust doesn't model
     /// (e.g. `hotkeys`, `theme`). Without this, a save+load round-trip would
@@ -211,13 +158,11 @@ impl Default for AppConfig {
             save_directory,
             auto_copy_clipboard: true,
             show_notification: true,
-            launch_at_startup: false,
             remember_last_region: false,
             last_region: None,
             screenshot_format: CaptureFormat::default(),
             jpg_quality: 90,
             filename_pattern: DEFAULT_FILENAME_PATTERN.to_string(),
-            hotkey_bindings: HotkeyBindings::default(),
             recording: RecordingConfig::default(),
             extra: BTreeMap::new(),
         }
@@ -391,7 +336,6 @@ mod tests {
         let config = AppConfig::default();
         assert!(config.auto_copy_clipboard);
         assert!(config.show_notification);
-        assert!(!config.launch_at_startup);
         assert!(!config.remember_last_region);
         assert!(config.last_region.is_none());
         assert_eq!(config.screenshot_format, CaptureFormat::Png);
@@ -498,6 +442,38 @@ mod tests {
         assert!(!cfg.show_notification, "valid sibling fields survive");
         assert!(matches!(cfg.recording.format, RecordingFormat::Mp4));
         assert_eq!(cfg.recording.fps, 24);
+    }
+
+    #[test]
+    fn wrong_type_in_any_field_keeps_the_others() {
+        let defaults = AppConfig::default();
+        for bad in [
+            r#""save_directory":5"#,
+            r#""auto_copy_clipboard":"yes""#,
+            r#""show_notification":1"#,
+            r#""remember_last_region":"no""#,
+            r#""filename_pattern":null"#,
+            r#""recording":"fast""#,
+            r#""recording":{"show_clicks":"on"}"#,
+        ] {
+            let cfg: AppConfig = serde_json::from_str(&format!(r#"{{"jpg_quality":42,{bad}}}"#))
+                .unwrap_or_else(|e| panic!("{bad} must not fail the whole config: {e}"));
+            assert_eq!(cfg.jpg_quality, 42, "{bad}");
+            assert_eq!(cfg.save_directory, defaults.save_directory);
+            assert!(cfg.auto_copy_clipboard && cfg.show_notification);
+            assert!(!cfg.remember_last_region);
+            assert_eq!(cfg.filename_pattern, DEFAULT_FILENAME_PATTERN);
+            assert_eq!(cfg.recording.fps, 30);
+            assert!(!cfg.recording.show_clicks);
+        }
+    }
+
+    #[test]
+    fn removed_webp_format_falls_back_to_png() {
+        let cfg: AppConfig =
+            serde_json::from_str(r#"{"screenshot_format":"WebP","jpg_quality":42}"#).unwrap();
+        assert_eq!(cfg.screenshot_format, CaptureFormat::Png);
+        assert_eq!(cfg.jpg_quality, 42);
     }
 
     #[test]

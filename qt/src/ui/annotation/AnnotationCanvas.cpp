@@ -58,15 +58,14 @@ AnnotationCanvas::AnnotationCanvas(AnnotationState *state,
 void AnnotationCanvas::setScreenshot(const QImage &screenshot) {
     m_fullScreenshot = screenshot;
     m_croppedScreenshot = QImage();
-    // Blur annotations sample the screenshot, so a new base invalidates the
-    // cached committed layer.
+    // The cached committed layer was drawn for the previous screenshot.
     m_committedLayerValid = false;
 }
 
 void AnnotationCanvas::setRegion(int x, int y, int w, int h) {
     setGeometry(x, y, w, h);
-    // Geometry/crop changed → cached committed layer is stale (size and the
-    // screenshot region that Blur samples both change).
+    // Geometry/crop changed → cached committed layer is stale (its size and
+    // capture scale can both change).
     m_committedLayerValid = false;
 
     if (!m_fullScreenshot.isNull()) {
@@ -102,7 +101,7 @@ void AnnotationCanvas::setRegion(int x, int y, int w, int h) {
         m_croppedScreenshot = m_fullScreenshot.copy(cropRect);
         // The crop is at device-pixel scale but the FFI buffer carries no DPR
         // (defaults to 1.0). Tag it so samplers working in widget-logical
-        // coords (Blur, ColorPicker) can map back into pixel space.
+        // coords (ColorPicker) can map back into pixel space.
         m_croppedScreenshot.setDevicePixelRatio(dpr);
     }
 }
@@ -212,7 +211,7 @@ QImage AnnotationCanvas::compositeImage() const {
     }
 
     // `result` is built from the cropped screenshot, which setRegion() tags
-    // with devicePixelRatio = dpr (so Blur/ColorPicker can sample it in logical
+    // with devicePixelRatio = dpr (so ColorPicker can sample it in logical
     // coords). For compositing we want raw pixel space and scale the painter
     // manually below, so clear the dpr — otherwise QPainter applies it too and
     // annotations are scaled twice (coord * dpr * dpr), drifting off-position
@@ -408,7 +407,7 @@ void AnnotationCanvas::mousePressEvent(QMouseEvent *event) {
         ann.data = HighlightData{pos.x(), pos.y(), 0.0, 0.0};
         break;
     case ToolType::Blur:
-        ann.data = BlurData{pos.x(), pos.y(), 0.0, 0.0, 10};
+        ann.data = BlurData{pos.x(), pos.y(), 0.0, 0.0};
         break;
     case ToolType::Measure:
         ann.data = MeasureData{pos.x(), pos.y(), pos.x(), pos.y()};

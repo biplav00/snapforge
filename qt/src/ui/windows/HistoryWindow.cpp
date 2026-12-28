@@ -1,9 +1,9 @@
 #include "HistoryWindow.h"
+#include "RevealInFinder.h"
 #include "SnapforgeClient.h"
 
 #include <QApplication>
 #include <QClipboard>
-#include <QDesktopServices>
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
@@ -19,7 +19,6 @@
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QTimer>
-#include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrent>
 #include <algorithm>
@@ -533,8 +532,7 @@ void HistoryWindow::onDeleteEntry(const QString &path) {
 }
 
 void HistoryWindow::onShowInFolder(const QString &path) {
-    QString dir = QFileInfo(path).absolutePath();
-    QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    revealInFinder(path);
 }
 
 void HistoryWindow::resizeEvent(QResizeEvent *event) {
@@ -563,7 +561,10 @@ void HistoryWindow::onCopyEntry(const QString &path) {
             return;
         }
         QImage rgba = watcher->result();
-        if (!rgba.isNull()) {
+        if (rgba.isNull()) {
+            qWarning("History clipboard copy failed: could not read the image");
+            guard->flashStatus(QStringLiteral("Could not copy: the image can't be read."));
+        } else {
             // Clipboard-only use case: leave outputPath empty.
             sf::SaveReq req;
             req.copyToClipboard = true;
@@ -572,9 +573,8 @@ void HistoryWindow::onCopyEntry(const QString &path) {
                                      static_cast<uint32_t>(rgba.width()),
                                      static_cast<uint32_t>(rgba.height()),
                                      req)) {
-                const QString err = sf::lastError();
-                if (!err.isEmpty())
-                    qWarning("History clipboard copy failed: %s", qUtf8Printable(err));
+                qWarning("History clipboard copy failed: %s", qUtf8Printable(sf::lastError()));
+                guard->flashStatus(QStringLiteral("Could not copy to the clipboard."));
             }
         }
         watcher->deleteLater();

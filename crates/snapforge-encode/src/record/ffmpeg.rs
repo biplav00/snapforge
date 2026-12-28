@@ -174,12 +174,22 @@ impl Drop for RecordingHandle {
     }
 }
 
+/// GIF frame delays are whole centiseconds and players slow down anything under
+/// 2 cs, so 50 fps is the fastest rate that plays back at the right speed.
+fn clamp_fps(fps: u32, format: &RecordingFormat) -> u32 {
+    let max = match format {
+        RecordingFormat::Gif => 50,
+        RecordingFormat::Mp4 => 240,
+    };
+    fps.clamp(1, max)
+}
+
 pub fn start_recording(mut config: RecordConfig) -> Result<RecordingHandle, RecordError> {
     // Guard fps before it reaches `Duration::from_secs_f64(1.0 / fps)`: fps == 0
     // yields 1.0/0.0 = inf, which panics that constructor (and would cross the
     // panic back over the FFI boundary). Clamp to a sane range for corrupted
     // configs or bad FFI callers.
-    config.fps = config.fps.clamp(1, 240);
+    config.fps = clamp_fps(config.fps, &config.format);
 
     // Find + validate the FFmpeg binary (bundled or system). Cached after the
     // first success so the `which`/`-version` subprocesses don't run on the
@@ -1111,15 +1121,16 @@ fn crop_bgra_to_region_into(
     let dst_stride = (dst_w as usize) * 4;
 
     if let Some(r) = region {
-        // Zero on entry so any partial-coverage region doesn't leak the
-        // previous frame's contents into the uncovered margin.
-        dst.fill(0);
         let rx = r.x.max(0) as usize;
         let ry = r.y.max(0) as usize;
         let rw = (r.width as usize).min((src_w as usize).saturating_sub(rx));
         let rh = (r.height as usize).min((src_h as usize).saturating_sub(ry));
         let rw = rw.min(dst_w as usize);
         let rh = rh.min(dst_h as usize);
+        // Don't leak the previous frame into a margin the region doesn't cover.
+        if rw < dst_w as usize || rh < dst_h as usize {
+            dst.fill(0);
+        }
 
         for y in 0..rh {
             let src_off = (ry + y) * src_stride + rx * 4;
@@ -1731,6 +1742,14 @@ mod tests {
             Err(RecordError::CaptureFailed(_))
         ));
         assert!(scale_region_to_output(&rect(0, 0, 10, 10), (0, 0), (1920, 1080)).is_err());
+    }
+
+    #[test]
+    fn fps_is_clamped_per_format() {
+        assert_eq!(clamp_fps(60, &RecordingFormat::Gif), 50);
+        assert_eq!(clamp_fps(30, &RecordingFormat::Gif), 30);
+        assert_eq!(clamp_fps(60, &RecordingFormat::Mp4), 60);
+        assert_eq!(clamp_fps(0, &RecordingFormat::Mp4), 1);
     }
 
     #[test]

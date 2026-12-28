@@ -30,6 +30,8 @@ public:
     // The show-clicks pref actually applied to the current/last recording
     // (cached at start), as opposed to an unsaved Preferences checkbox.
     bool showClicksEnabled() const { return m_prefShowClicks; }
+    // "Auto copy to clipboard", as saved.
+    bool autoCopyEnabled() const { return m_prefAutoCopy; }
     QString outputPath() const;
     int elapsedSeconds() const;
 
@@ -53,7 +55,6 @@ signals:
     void recordingStopped(QString outputPath);
     void recordingPaused();
     void recordingResumed();
-    void elapsedChanged(int seconds);
     // Fatal: recording never started or is no longer running (m_handle gone).
     // UI should reset to idle.
     void recordingError(QString message);
@@ -68,7 +69,7 @@ public slots:
     void reloadPrefs();
 
 public:
-    // UI fallback deadline for an interactive stop (default 30s). If the
+    // UI fallback deadline for an interactive stop (default 40s). If the
     // finalize worker hasn't reported back by then, recordingError is emitted
     // and the start gate re-opens; the stuck worker is kept and reaped later
     // (or bounded by the dtor deadline). Exposed for tests.
@@ -106,7 +107,7 @@ private:
     // the finalize is in flight (the handle is already nulled, so isRecording
     // alone would let a new start through). Normally there is at most one
     // job; a worker the watchdog gave up on stays here until it finishes. The
-    // dtor waits on all of them under the same 30s deadline it applies to its
+    // dtor waits on all of them under the same deadline it applies to its
     // own in-place stop.
     struct StopJob {
         quint64 gen = 0;
@@ -125,6 +126,7 @@ private:
     int     m_prefFps     = 30;
     QString m_prefQuality = QStringLiteral("medium");
     bool    m_prefShowClicks = false;
+    bool    m_prefAutoCopy = true;
 };
 
 #endif // RECORDINGMANAGER_H

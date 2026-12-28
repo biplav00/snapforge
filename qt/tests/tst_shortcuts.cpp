@@ -65,7 +65,8 @@ private slots:
 
     // --- chord(): default backstop ---
 
-    void chord_knownActions_neverEmpty();
+    void chord_savedCmdComma_isUnset();
+    void chord_knownActions_haveValidDefaults();
     void chord_unknownAction_isEmpty();
 };
 
@@ -257,6 +258,8 @@ void TestShortcuts::isValidGlobalChord_data() {
     QTest::newRow("alt+f5")      << "Alt+F5"      << true;
     QTest::newRow("cmd+plus")    << "Cmd+Plus"    << true;
     QTest::newRow("cmd++")       << "Cmd++"       << true;
+    QTest::newRow("cmd+comma")   << "Cmd+,"       << false;
+    QTest::newRow("cmd+shift+,") << "Cmd+Shift+," << true;
     QTest::newRow("bare letter") << "S"           << false;
     QTest::newRow("shift only")  << "Shift+S"     << false;
     QTest::newRow("bare f5")     << "F5"          << false;
@@ -284,14 +287,23 @@ void TestShortcuts::chord_readsConfigValue() {
     QCOMPARE(shortcuts::chord(QStringLiteral("record")), QStringLiteral("Cmd+Shift+R"));
 }
 
-void TestShortcuts::chord_knownActions_neverEmpty() {
-    // Every canonical action resolves to a non-empty chord: a present config
-    // value, or — when absent/cleared — the built-in default.
+void TestShortcuts::chord_savedCmdComma_isUnset() {
+    // The old Preferences default is in every config saved so far.
+    sf::test::state().configJson =
+        QByteArrayLiteral(R"({"hotkeys":{"global":{"preferences":"Cmd+,"}}})");
+    QCOMPARE(shortcuts::chord(QStringLiteral("preferences")), QString());
+    sf::test::state().configJson =
+        QByteArrayLiteral(R"({"hotkeys":{"global":{"preferences":"Cmd+Alt+P"}}})");
+    QCOMPARE(shortcuts::chord(QStringLiteral("preferences")), QStringLiteral("Cmd+Alt+P"));
+}
+
+void TestShortcuts::chord_knownActions_haveValidDefaults() {
+    // Only Preferences starts unbound.
     for (const auto &a : shortcuts::kGlobalActions) {
         const QString key = QString::fromLatin1(a.actionKey);
         const QString c = shortcuts::chord(key);
-        QVERIFY2(!c.isEmpty(),
-                 qPrintable(QStringLiteral("chord(%1) was empty").arg(key)));
+        QCOMPARE(c.isEmpty(), key == QLatin1String("preferences"));
+        QVERIFY2(c.isEmpty() || shortcuts::isValidGlobalChord(c), qPrintable(key));
     }
 }
 

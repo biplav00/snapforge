@@ -74,11 +74,12 @@ fn save_unique(
     Ok((path, png))
 }
 
-/// Clipboard copy after a successful save: failure is logged, not returned.
-fn copy_after_save(image: &RgbaImage, png: Option<&[u8]>) {
-    if let Err(e) = clipboard::copy_image_to_clipboard_with_png(image, png) {
-        tracing::warn!("[screenshot] saved, but clipboard copy failed: {}", e);
-    }
+/// Clipboard copy after a successful save: a failure must not fail the save,
+/// so it is logged and handed back as a message.
+fn copy_after_save(image: &RgbaImage, png: Option<&[u8]>) -> Option<String> {
+    let e = clipboard::copy_image_to_clipboard_with_png(image, png).err()?;
+    tracing::warn!("[screenshot] saved, but clipboard copy failed: {}", e);
+    Some(e.to_string())
 }
 
 /// History indexing is best-effort: the file is already on disk and the
@@ -166,6 +167,8 @@ impl Default for SavePrerenderedRequest {
 pub struct SavePrerenderedResult {
     /// The file that was written, or `None` for a clipboard-only request.
     pub saved_path: Option<PathBuf>,
+    /// Why the clipboard copy failed although the file was saved.
+    pub clipboard_error: Option<String>,
 }
 
 /// Save / copy / index a caller-supplied RGBA bitmap. When a path is given,
@@ -194,13 +197,14 @@ pub fn save_prerendered(req: SavePrerenderedRequest) -> Result<SavePrerenderedRe
     let image = RgbaImage::from_raw(req.width, req.height, req.rgba)
         .ok_or_else(|| AppError::InvalidRequest("RgbaImage::from_raw failed".into()))?;
 
+    let mut clipboard_error = None;
     let saved_path = if let Some(path) = req.output_path {
         if path.as_os_str().is_empty() {
             return Err(AppError::InvalidRequest("output_path is empty".into()));
         }
         let (saved, png) = save_unique(&image, &path, req.format, req.quality)?;
         if req.copy_to_clipboard {
-            copy_after_save(&image, png.as_deref());
+            clipboard_error = copy_after_save(&image, png.as_deref());
         }
         if req.add_to_history {
             index_best_effort(&saved);
@@ -214,7 +218,10 @@ pub fn save_prerendered(req: SavePrerenderedRequest) -> Result<SavePrerenderedRe
         None
     };
 
-    Ok(SavePrerenderedResult { saved_path })
+    Ok(SavePrerenderedResult {
+        saved_path,
+        clipboard_error,
+    })
 }
 
 #[cfg(test)]
@@ -223,15 +230,15 @@ mod tests {
 
     #[test]
     fn deserializes_lowercase_and_pascalcase_format_to_same_value() {
-        // The drift fix: the request path historically sent "webp" while the
-        // config path sends "WebP". One serde schema must accept both and land
+        // The drift fix: the request path historically sent "jpg" while the
+        // config path sends "Jpg". One serde schema must accept both and land
         // on the same variant.
         let lower: ScreenshotRequest =
-            serde_json::from_str(r#"{"output_path":"/tmp/x.png","format":"webp"}"#).unwrap();
+            serde_json::from_str(r#"{"output_path":"/tmp/x.png","format":"jpg"}"#).unwrap();
         let pascal: ScreenshotRequest =
-            serde_json::from_str(r#"{"output_path":"/tmp/x.png","format":"WebP"}"#).unwrap();
-        assert_eq!(lower.format, CaptureFormat::WebP);
-        assert_eq!(pascal.format, CaptureFormat::WebP);
+            serde_json::from_str(r#"{"output_path":"/tmp/x.png","format":"Jpg"}"#).unwrap();
+        assert_eq!(lower.format, CaptureFormat::Jpg);
+        assert_eq!(pascal.format, CaptureFormat::Jpg);
     }
 
     #[test]

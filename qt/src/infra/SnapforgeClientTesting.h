@@ -19,13 +19,7 @@ struct State {
     // Error channel returned by sf::lastError().
     QString lastError;
 
-    // Click stream — start/stop toggles clicksRunning for the probe tests.
-    bool clicksRunning = false;
-    bool clicksStartSucceeds = true;
-
-    // Configurable results. nullopt == that call reports failure.
-    std::optional<QString> screenshotResult = QString("/fake/shot.png");
-    std::optional<QString> savePrerenderedResult = QString("/fake/pre.png");
+    // Configurable results.
     bool recordStartSucceeds = true;
     // recordIsAlive() result for a valid handle (false == worker exited).
     bool recordAlive = true;

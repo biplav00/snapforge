@@ -62,12 +62,8 @@ fn captured_image_layout_matches_header() {
 #[test]
 fn enum_layouts_match_header() {
     use std::mem::size_of;
-    // C enums are int-sized; both Rust enums are repr(i32).
-    assert_eq!(size_of::<SnapforgeErrorCode>(), size_of::<i32>());
+    // C enums are int-sized; the Rust enum is repr(i32).
     assert_eq!(size_of::<SnapforgeLogLevel>(), size_of::<i32>());
-    assert_eq!(SnapforgeErrorCode::None as i32, 0);
-    assert_eq!(SnapforgeErrorCode::PermissionDenied as i32, 2);
-    assert_eq!(SnapforgeErrorCode::Internal as i32, 8);
     assert_eq!(SnapforgeLogLevel::Error as i32, 4);
 }
 
@@ -77,10 +73,6 @@ fn callback_types_are_pointer_sized() {
     // Option<extern "C" fn> must stay a nullable bare function pointer.
     assert_eq!(
         size_of::<Option<SnapforgeLogCallback>>(),
-        size_of::<*const ()>()
-    );
-    assert_eq!(
-        size_of::<Option<SnapforgeClickCallback>>(),
         size_of::<*const ()>()
     );
 }
@@ -251,7 +243,9 @@ fn is_incomplete_mp4_missing_or_empty_is_one() {
 #[test]
 fn record_is_alive_rejects_null_handle() {
     assert_eq!(unsafe { snapforge_record_is_alive(ptr::null_mut()) }, -1);
-    assert_ne!(snapforge_app_last_error_code(), 0);
+    let err = snapforge_app_last_error();
+    assert!(!err.is_null());
+    unsafe { snapforge_free_string(err) };
     assert!(unsafe { snapforge_record_output_path(ptr::null_mut()) }.is_null());
 }
 

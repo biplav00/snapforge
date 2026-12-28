@@ -26,4 +26,4 @@ because it has two adapters: `SnapforgeClient.cpp` (calls the real FFI) and
 `SnapforgeClientFake.cpp` (in-memory), swapped at **link time** — the app links
 the real one, each test target links the fake and omits `libsnapforge_ffi.a`.
 Per-test behaviour lives on the fake's settable state (`sf::test::*`), e.g.
-`fireClick` to simulate a system click without an Input Monitoring grant.
+`recordStartSucceeds` to make a recording fail to start.

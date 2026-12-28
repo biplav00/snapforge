@@ -5,14 +5,12 @@
 
 class RecordingManager;
 class TrayIcon;
-class ClickTap;
-class PreferencesWindow;
 
 // Wires RecordingManager's lifecycle signals (started/stopped/paused/resumed/
 // error) to the user-visible feedback they trigger:
 //   * stop-button state + recording-menu swap (TrayIcon)
-//   * global click-tap permission probe (ClickTap, all platforms)
-//   * clipboard-copy-on-stop of the finished file URL
+//   * Input Monitoring check when clicks should be shown
+//   * clipboard copy of the finished file URL (if "Auto copy" is on)
 //   * history.add (currently implicit via the recording pipeline)
 //   * deferred QMessageBox modal on error
 //
@@ -23,15 +21,11 @@ class RecordingController : public QObject {
 public:
     RecordingController(RecordingManager  *recording,
                         TrayIcon          *tray,
-                        ClickTap          *clickTap,
-                        PreferencesWindow *prefs,
                         QObject           *parent = nullptr);
 
 private:
     RecordingManager  *m_recording = nullptr;
     TrayIcon          *m_tray      = nullptr;
-    ClickTap          *m_clickTap  = nullptr;
-    PreferencesWindow *m_prefs     = nullptr;
 
     void onStarted(const QString &path);
     void onStopped(const QString &path);

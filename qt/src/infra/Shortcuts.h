@@ -35,7 +35,7 @@ inline constexpr GlobalAction kGlobalActions[] = {
     {"fullscreen",  "Cmd+Shift+F"},
     {"record",      "Cmd+Shift+R"},
     {"history",     "Cmd+Shift+H"},
-    {"preferences", "Cmd+,"},
+    {"preferences", ""}, // unbound: ⌘, belongs to the app in front
 };
 
 // Snapshot of the hotkeys section of the shared config, loaded and parsed
@@ -84,9 +84,13 @@ QStringList chordTokens(const QString &chord);
 // True if `chord` may be registered as a system-wide hotkey: it has at least
 // one of Cmd / Ctrl (physical ⌃, Qt::MetaModifier) / Alt — Shift alone or no
 // modifier would hijack normal typing — AND its key maps to a virtual keycode
-// (toCarbon on macOS). Call as shortcuts::isValidGlobalChord(c) or
+// (toCarbon on macOS). Cmd+, is refused too. Call as shortcuts::isValidGlobalChord(c) or
 // Shortcuts::isValidGlobalChord(c).
 bool isValidGlobalChord(const QString &chord);
+
+// True for Cmd+, which opens Settings in nearly every Mac app. It used to be
+// our default, so saved configs still contain it; it is read as "not set".
+bool isAppSettingsChord(const QString &chord);
 
 #ifdef Q_OS_MACOS
 // Parse a chord into a Carbon virtual keycode (*vk) and modifier mask (*mods,

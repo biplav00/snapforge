@@ -6,7 +6,7 @@ pub struct Rect {
     pub height: u32,
 }
 
-// Serializes as the variant name ("Png"/"Jpg"/"WebP"), which is what the
+// Serializes as the variant name ("Png"/"Jpg"), which is what the
 // on-disk config and the Qt config bridge persist. The `alias` attributes let
 // deserialization also accept the lowercase spellings the screenshot/record
 // request JSON uses, so a single serde definition covers both wire paths and
@@ -18,8 +18,6 @@ pub enum CaptureFormat {
     Png,
     #[serde(alias = "jpg", alias = "jpeg")]
     Jpg,
-    #[serde(alias = "webp")]
-    WebP,
 }
 
 impl CaptureFormat {
@@ -27,7 +25,6 @@ impl CaptureFormat {
         match self {
             CaptureFormat::Png => "png",
             CaptureFormat::Jpg => "jpg",
-            CaptureFormat::WebP => "webp",
         }
     }
 }
@@ -52,7 +49,6 @@ mod tests {
     fn test_capture_format_extension() {
         assert_eq!(CaptureFormat::Png.extension(), "png");
         assert_eq!(CaptureFormat::Jpg.extension(), "jpg");
-        assert_eq!(CaptureFormat::WebP.extension(), "webp");
     }
 
     #[test]

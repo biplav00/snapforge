@@ -29,21 +29,10 @@
 namespace sf {
 
 // --- Opaque handles ---------------------------------------------------------
-// Distinct wrappers (not bare void*) so a click handle can't be passed to a
-// recording call. `valid()` is false for a failed start.
 struct RecHandle {
     void *p = nullptr;
     bool valid() const { return p != nullptr; }
 };
-struct ClickHandle {
-    void *p = nullptr;
-    bool valid() const { return p != nullptr; }
-};
-
-// Click callback signature — layout-compatible with the FFI's
-// SnapforgeClickCallback. Fires on a Rust-owned thread; the consumer
-// re-dispatches to the Qt thread (see ClickTap).
-using ClickCallback = void (*)(double x, double y, int rightClick, void *userData);
 // Log callback signature — layout-compatible with SnapforgeLogCallback.
 using LogCallback = void (*)(int level, const char *msg);
 // The `level` int a LogCallback receives — mirrors the FFI's SnapforgeLogLevel
@@ -66,6 +55,11 @@ struct SaveReq {
     bool addToHistory = false;
 };
 
+struct SaveResult {
+    QString path;            // empty == clipboard-only, no file written
+    QString clipboardError;  // set when the file was saved but not copied
+};
+
 struct RecordReq {
     uint32_t display = 0;
     std::optional<Region> region;
@@ -83,9 +77,9 @@ QString lastError();      // message of the most recent failed use-case call
 
 // --- Capture / permissions / display / paths --------------------------------
 std::optional<QImage> captureFullscreen(uint32_t display);
-std::optional<QImage> captureRegion(uint32_t display, const Region &region);
 bool hasPermission();
 bool requestPermission();
+bool requestClickPermission(); // Input Monitoring, needed to show clicks
 int displayAtPoint(int32_t x, int32_t y);   // display index, or -1
 double displayScaleFactor();
 QString defaultSavePath();
@@ -101,11 +95,9 @@ QByteArray configLoadJson();                 // empty QByteArray on error
 bool configSave(const QByteArray &json);
 
 // --- Use cases --------------------------------------------------------------
-// savePrerendered returns the saved path. A present-but-empty string means a
-// clipboard-only success (no file written); nullopt means failure.
-std::optional<QString> savePrerendered(const uint8_t *rgba, std::size_t rgbaLen,
-                                       uint32_t width, uint32_t height,
-                                       const SaveReq &req);
+std::optional<SaveResult> savePrerendered(const uint8_t *rgba, std::size_t rgbaLen,
+                                          uint32_t width, uint32_t height,
+                                          const SaveReq &req);
 
 RecHandle recordStart(const RecordReq &req);
 bool recordStop(RecHandle handle);
@@ -119,11 +111,6 @@ int recordIsAlive(RecHandle handle);
 // The path the core is actually writing (it may uniquify the requested name to
 // name-1.ext, ...). Empty for an invalid handle or after stop.
 QString recordOutputPath(RecHandle handle);
-
-// --- Clicks (callback + opaque handle passthrough) --------------------------
-ClickHandle clicksStart(ClickCallback callback, void *userData);
-bool clicksStop(ClickHandle handle);
-void clicksFreeHandle(ClickHandle handle);
 
 // --- Logging bridge ---------------------------------------------------------
 void setLogCallback(LogCallback callback);

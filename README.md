@@ -7,20 +7,20 @@ Fast, lightweight macOS screenshot and screen recording tool with annotation sup
 ## Features
 
 - **Screenshot with region selection** — Lightshot/Flameshot-style transparent overlay for precise area capture
-- **12 annotation tools** — Arrow, Rectangle, Circle, Line, Dotted Line, Freehand, Text, Highlight, Blur, Step Numbers, Color Picker, Measure
+- **12 annotation tools** — Arrow, Rectangle, Circle, Line, Dotted Line, Freehand, Text, Highlight, Redact, Step Numbers, Color Picker, Measure
 - **Draggable annotation toolbar** — Reposition the toolbar anywhere on screen
 - **Screen recording** — Record to MP4 (H.264) or GIF via FFmpeg, with live click-ripple visualization
 - **System tray integration** — Runs in the menu bar with no dock icon
 - **Customizable global hotkeys** — Set your own shortcuts via Preferences
 - **Preferences UI with dark mode** — Configure format, quality, hotkeys, and recording settings
-- **Auto-copy to clipboard** — Annotated screenshots copied automatically
+- **Auto-copy to clipboard** — Screenshots and finished recordings copied automatically (can be turned off)
 - **Remember last region** — Re-capture the same area instantly
 
 ## Install
 
 ### From a Release (recommended)
 
-Requires **macOS 14 (Sonoma) or later** on Apple silicon (the default build is arm64-only).
+Requires **macOS 15 (Sequoia) or later** on Apple silicon (the default build is arm64-only).
 
 Download the latest `Snapforge-X.Y.Z.dmg` from the [Releases page](https://github.com/biplav00/snapforge/releases), open it, and drag `Snapforge.app` to `/Applications`.
 
@@ -53,7 +53,7 @@ Build:
 bash qt/build.sh
 
 # Or manually (dev build: runs against Homebrew Qt/ffmpeg, also builds the tests)
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=15.0
 cargo build --release -p snapforge-ffi
 cmake -S qt -B qt/build -DCMAKE_PREFIX_PATH="$(brew --prefix qtbase)"
 cmake --build qt/build --parallel
@@ -65,7 +65,7 @@ packaging/macos/build_dmg.sh
 
 The built application is at `qt/build/Snapforge.app`.
 
-`qt/build.sh` configures with `-DSNAPFORGE_BUNDLE=ON -DBUILD_TESTING=OFF`: it copies Qt (macdeployqt), ffmpeg and its dylibs (`dylibbundler`, `brew install dylibbundler`) and the third-party licence notices into the app, then ad-hoc signs it. A plain CMake configure leaves `SNAPFORGE_BUNDLE` OFF (faster; the app only runs on a machine with the same Homebrew packages) and `BUILD_TESTING` ON. `build_dmg.sh` refuses to package a bundle that fails its checks: a valid signature, no Mach-O loading from `/opt/homebrew` or `/usr/local`, a bundled ffmpeg that runs, the expected architectures, and the licence notices present.
+`qt/build.sh` configures with `-DSNAPFORGE_BUNDLE=ON -DBUILD_TESTING=OFF`: it copies Qt (macdeployqt), ffmpeg and its dylibs (`dylibbundler`, `brew install dylibbundler`) and the third-party licence notices into the app, then ad-hoc signs it. A plain CMake configure leaves `SNAPFORGE_BUNDLE` OFF (faster; the app only runs on a machine with the same Homebrew packages) and `BUILD_TESTING` ON. `build_dmg.sh` refuses to package a bundle that fails its checks: a valid signature, no Mach-O loading from `/opt/homebrew` or `/usr/local`, a bundled ffmpeg that runs, the expected architectures, no binary that needs a newer macOS than the app claims, and the licence notices present. (Homebrew packages target the macOS they are installed on, so on a Mac newer than the minimum the macOS check stops the packaging; the release workflow builds on macOS 15.)
 
 ## Tech Stack
 
@@ -86,9 +86,9 @@ The built application is at `qt/build/Snapforge.app`.
 | Capture Fullscreen | `Cmd+Shift+F` |
 | Record Screen (press again to stop) | `Cmd+Shift+R` |
 | History | `Cmd+Shift+H` |
-| Preferences | `Cmd+,` |
+| Preferences | not set |
 
-A global shortcut must include Cmd, Ctrl or Option, so it can't take over normal typing. Letter, digit and punctuation keys follow your current keyboard layout (on AZERTY, `Cmd+A` is the key labelled A). If another app already owns a chord, Snapforge shows a menu-bar notification listing the shortcuts it couldn't register. While Preferences is recording a new shortcut, the global shortcuts are paused. In config files, the + key is written `Plus` (for example `Cmd+Plus`).
+A global shortcut must include Cmd, Ctrl or Option, so it can't take over normal typing. `Cmd+,` is refused, because it opens Settings in other apps. Letter, digit and punctuation keys follow your current keyboard layout (on AZERTY, `Cmd+A` is the key labelled A). If another app already owns a chord, Snapforge shows a menu-bar notification listing the shortcuts it couldn't register. While Preferences is recording a new shortcut, the global shortcuts are paused. In config files, the + key is written `Plus` (for example `Cmd+Plus`).
 
 ### Annotation Tools
 
@@ -101,7 +101,7 @@ A global shortcut must include Cmd, Ctrl or Option, so it can't take over normal
 | Freehand | `F` |
 | Text | `T` |
 | Highlight | `H` |
-| Blur | `B` |
+| Redact (solid black box) | `B` |
 | Step Numbers | `N` |
 | Color Picker | `I` |
 | Measurement | `M` |
@@ -110,7 +110,7 @@ A global shortcut must include Cmd, Ctrl or Option, so it can't take over normal
 
 | Action | Key |
 |--------|-----|
-| Save | `Cmd+S` / `Enter` |
+| Save | `Cmd+S` |
 | Copy | `Cmd+C` |
 | Undo | `Cmd+Z` |
 | Redo | `Cmd+Shift+Z` |

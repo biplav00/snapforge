@@ -14,12 +14,6 @@
 #     available we WARN and ship an arch-limited bundle (won't run on the
 #     missing arch) rather than fail the build.
 #
-# Naming: the real binary is Contents/MacOS/ffmpeg. ffmpeg-<triple> symlinks
-# point at it for every arch in the app, because the Rust lookup
-# (snapforge-encode find_ffmpeg) tries ffmpeg-<its own triple> first and then
-# plain `ffmpeg` — in a universal app each Rust slice has a different triple,
-# so both names must resolve.
-#
 # Requires: brew, dylibbundler (install: brew install dylibbundler).
 #
 # Usage: bundle-ffmpeg.sh <path-to-Snapforge.app>
@@ -48,12 +42,6 @@ if [ -z "$FFMPEG_PREFIX" ] || [ ! -x "$FFMPEG_PREFIX/bin/ffmpeg" ]; then
 fi
 
 ARCH="$(uname -m)"
-case "$ARCH" in
-    arm64)   SUFFIX="aarch64-apple-darwin" ;;
-    x86_64)  SUFFIX="x86_64-apple-darwin" ;;
-    *)       echo "error: unsupported arch $ARCH" >&2; exit 1 ;;
-esac
-
 MACOS_DIR="$APP/Contents/MacOS"
 FRAMEWORKS_DIR="$APP/Contents/Frameworks"
 DEST="$MACOS_DIR/ffmpeg"
@@ -61,9 +49,8 @@ HOST_BREW_PREFIX="$(brew --prefix)"
 
 mkdir -p "$FRAMEWORKS_DIR"
 
-echo "=== Bundling ffmpeg ($SUFFIX) from $FFMPEG_PREFIX ==="
-# Remove a previous run's copy/symlinks first so cp never writes through a
-# symlink and a stale arch-suffixed regular file can't shadow the new binary.
+echo "=== Bundling ffmpeg ($ARCH) from $FFMPEG_PREFIX ==="
+# Also drop the ffmpeg-<triple> symlinks that older builds left behind.
 rm -f "$DEST" "$MACOS_DIR"/ffmpeg-*-apple-darwin
 cp "$FFMPEG_PREFIX/bin/ffmpeg" "$DEST"
 chmod u+w,+x "$DEST"
@@ -230,14 +217,5 @@ else
         echo "=== App is single-arch ($APP_ARCHS); arch-matched ffmpeg bundled ==="
     fi
 fi
-
-# Arch-suffixed names for every arch the bundled ffmpeg actually has (see the
-# naming note at the top). Relative symlinks so the bundle stays relocatable.
-for A in $(lipo -archs "$DEST"); do
-    case "$A" in
-        arm64)  ln -sf ffmpeg "$MACOS_DIR/ffmpeg-aarch64-apple-darwin" ;;
-        x86_64) ln -sf ffmpeg "$MACOS_DIR/ffmpeg-x86_64-apple-darwin" ;;
-    esac
-done
 
 echo "=== ffmpeg bundled: $DEST ($(lipo -archs "$DEST")) ==="

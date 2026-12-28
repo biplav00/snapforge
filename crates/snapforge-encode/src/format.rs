@@ -22,7 +22,7 @@ pub fn encode_image(
 ) -> Result<Vec<u8>, FormatError> {
     let quality = quality.clamp(1, 100);
     let (w, h) = (image.width() as usize, image.height() as usize);
-    // Initial capacity for the compressed PNG/WebP output. Screen content
+    // Initial capacity for the compressed PNG output. Screen content
     // usually compresses far below raw size, so reserving the full w*h*4
     // (~33 MB at 4K) wastes memory; ~1 byte/pixel avoids most regrowth.
     let compressed_capacity = w * h;
@@ -58,7 +58,7 @@ pub fn encode_image(
             if has_transparency {
                 tracing::warn!(
                     "[snapforge] JPEG output drops the alpha channel; transparent \
-                     pixels in the source will be flattened. Use PNG or WebP to \
+                     pixels in the source will be flattened. Use PNG to \
                      preserve transparency."
                 );
             }
@@ -101,16 +101,6 @@ pub fn encode_image(
                     image.height(),
                     image::ExtendedColorType::Rgb8,
                 )
-                .map_err(|e| FormatError::EncodeFailed(e.to_string()))?;
-            Ok(buf.into_inner())
-        }
-        CaptureFormat::WebP => {
-            // NOTE: the `image` 0.25 WebP encoder is LOSSLESS only, so
-            // `quality` is ignored for WebP (the UI labels it as such). A
-            // lossy encoder would need a new dependency (e.g. libwebp).
-            let mut buf = Cursor::new(Vec::with_capacity(compressed_capacity));
-            image
-                .write_to(&mut buf, image::ImageFormat::WebP)
                 .map_err(|e| FormatError::EncodeFailed(e.to_string()))?;
             Ok(buf.into_inner())
         }
@@ -192,13 +182,6 @@ mod tests {
         let img = test_image();
         let bytes = encode_image(&img, CaptureFormat::Jpg, 90).unwrap();
         assert_eq!(&bytes[0..2], &[0xFF, 0xD8]);
-    }
-
-    #[test]
-    fn test_encode_webp() {
-        let img = test_image();
-        let bytes = encode_image(&img, CaptureFormat::WebP, 90).unwrap();
-        assert_eq!(&bytes[0..4], b"RIFF");
     }
 
     #[test]

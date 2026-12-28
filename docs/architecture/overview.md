@@ -11,7 +11,7 @@
                                    │ Qt signals/slots
               ┌────────────────────▼────────────────────────────────┐
               │  qt controllers + RecordingManager                  │
-              │   RecordingController, ClickTap, TrayIcon           │
+              │   RecordingController, TrayIcon                     │
               │   (main.cpp = ~560 LOC of DI + hotkey wiring only)  │
               └────────────────────┬────────────────────────────────┘
                                    │ extern "C" snapforge_*
@@ -23,7 +23,7 @@
                                    │ snapforge_app::*
               ┌────────────────────▼────────────────────────────────┐
               │  snapforge-app  (use cases)                         │
-              │   screenshot · recording · clicks · AppError        │
+              │   screenshot · recording · AppError                 │
               └────────────────────┬────────────────────────────────┘
                                    │
               ┌────────────────────▼────────────────────────────────┐
@@ -43,14 +43,15 @@
 - **One process** total. Qt event loop on the main thread.
 - **ffmpeg = child process** spawned by `snapforge-encode::record::ffmpeg`. Frames piped over stdin.
 - **Capture worker = dedicated thread** inside the encode-layer `RecordingHandle`. Pulls frames from ScreenCaptureKit, pushes to ffmpeg stdin.
-- **Click event tap = dedicated CFRunLoop thread** (Rust impl in `snapforge-capture::clicks`) plus a **forwarder thread** in `snapforge-app::clicks` that blocks on an mpsc channel fed by the tracker (event-driven, no polling) and invokes the user-supplied callback.
-- **GUI work always on main thread.** FFI click callbacks fire on the forwarder thread; the Qt-side `ClickTap` re-dispatches via `QMetaObject::invokeMethod` (QueuedConnection semantics) before emitting `clicked()`.
+- **Click event tap = dedicated CFRunLoop thread** (`snapforge-capture::clicks`), polled by the encoder every frame.
+- **Screenshot save/copy = one-thread `QThreadPool`** in `main.cpp`, so encoding never blocks the UI and clipboard order is kept. `main()` drains it before teardown.
+- **GUI work always on main thread.**
 
 ## Data flow — screenshot
 
 ```
 hotkey ─► OverlayWindow.activate()
-       ─► snapforge_capture_region(display, rect) ──► CapturedImage (RGBA buf, raw backdrop)
+       ─► snapforge_capture_fullscreen(display) ──► CapturedImage (RGBA buf, raw backdrop)
        ─► user drags region + annotates on top in Qt (AnnotationCanvas / Renderer)
        ─► main.cpp builds path + format from PreferencesWindow
        ─► snapforge_save_prerendered(composited_rgba, len, w, h, req_json)
@@ -60,7 +61,7 @@ hotkey ─► OverlayWindow.activate()
        ─► tray banner "Screenshot saved"
 ```
 
-Plain fullscreen / region screenshots that never enter the annotation flow can use `snapforge_screenshot(req_json)` instead — it captures, saves, copies, and indexes in one FFI call. Cmd+C-from-region uses `snapforge_save_prerendered` with `output_path` omitted (clipboard-only).
+Cmd+C uses `snapforge_save_prerendered` with `output_path` omitted (clipboard-only).
 
 ## Data flow — recording
 
@@ -75,7 +76,6 @@ See [recording-pipeline.md](recording-pipeline.md) for the full sequence.
 | ffmpeg stdin writes | Record worker |
 | `snapforge_capture_*` FFI calls | Caller thread (Qt main usually) — blocking, fast |
 | `snapforge_record_start` | Caller thread — blocks until ffmpeg spawned |
-| `snapforge_clicks_*` callback | Rust forwarder thread (blocks on channel) — Qt wrapper re-dispatches to main |
 
 ## Why Qt + Rust split
 

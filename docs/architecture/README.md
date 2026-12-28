@@ -10,7 +10,7 @@ Snapforge = **Rust core** (split across 6 leaf/use-case crates) + **Qt/C++ front
 ┌──────────────────────────────────────────────────────────┐
 │  Qt/C++ frontend  (qt/src)                               │
 │   app · ui/{windows,overlay,annotation,tray}             │
-│   controllers (RecordingController, ClickTap)            │
+│   controllers (RecordingController)                      │
 │   capture (RecordingManager) · infra · platform/macos    │
 └──────────────────────────────────────────────────────────┘
                           │  C ABI (snapforge_*)
@@ -22,7 +22,7 @@ Snapforge = **Rust core** (split across 6 leaf/use-case crates) + **Qt/C++ front
                           ▼
 ┌──────────────────────────────────────────────────────────┐
 │  snapforge-app  (use-case layer)                         │
-│   screenshot · recording · clicks · AppError             │
+│   screenshot · recording · AppError                      │
 └──────────────────────────────────────────────────────────┘
                           │
                           ▼
@@ -52,5 +52,5 @@ Snapforge = **Rust core** (split across 6 leaf/use-case crates) + **Qt/C++ front
 2. **Recording + click handle pointers are tracked in `HANDLE_REGISTRY`.** Any pointer not in the registry is rejected — defends against use-after-free + arbitrary caller pointers.
 3. **macOS `.mm` files only live under `qt/src/platform/macos/` (and `qt/src/ui/overlay/ClickIndicatorOverlayMac.mm`).** No Objective-C in `.cpp`. AppKit headers don't compile under plain C++.
 4. **TCC grants are pinned by code-signing identifier (`com.snapforge.app`)**. Don't change the identifier; users lose Screen Recording permission.
-5. **ffmpeg is bundled in `Contents/MacOS/ffmpeg-aarch64-apple-darwin`**, dylibs in `Contents/Frameworks/`. `packaging/macos/bundle-ffmpeg.sh` rewrites dylib paths to `@executable_path/../Frameworks/`.
-6. **FFI is use-case shaped.** Frontends call `snapforge_screenshot`, `snapforge_save_prerendered`, `snapforge_record_*`, `snapforge_clicks_*` — not low-level save/copy/history primitives (those were removed in Phase 2D). Raw capture primitives (`snapforge_capture_fullscreen` / `_region`) remain because Qt needs the bitmap before annotating.
+5. **ffmpeg is bundled in `Contents/MacOS/ffmpeg`**, dylibs in `Contents/Frameworks/`. `packaging/macos/bundle-ffmpeg.sh` rewrites dylib paths to `@executable_path/../Frameworks/`.
+6. **FFI is use-case shaped.** Frontends call `snapforge_save_prerendered`, `snapforge_record_*` — not low-level save/copy/history primitives (those were removed in Phase 2D). The raw capture primitive (`snapforge_capture_fullscreen`) remains because Qt needs the bitmap before annotating.

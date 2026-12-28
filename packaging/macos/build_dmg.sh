@@ -47,6 +47,9 @@ if ! codesign --verify --deep --strict --verbose=2 "$APP_PATH"; then
     fail "codesign --verify --deep --strict"
 fi
 
+MIN_MACOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' \
+    "$APP_PATH/Contents/Info.plist")"
+
 # No Mach-O may load anything from a Homebrew prefix — it would only work on
 # machines that happen to have the same Homebrew packages installed.
 while IFS= read -r -d '' f; do
@@ -60,6 +63,16 @@ while IFS= read -r -d '' f; do
         if [ -n "$bad" ]; then
             fail "${f#"$APP_PATH"/} references Homebrew paths:"
             echo "$bad" | sed 's/^/        /' >&2
+        fi
+        # Homebrew bottles target the macOS they were poured on, which can be
+        # newer than the oldest macOS the app claims to support.
+        minos="$(otool -arch all -l "$f" | awk '
+            $1 == "cmd" { cmd = $2 }
+            cmd == "LC_BUILD_VERSION" && $1 == "minos" { print $2 }
+            cmd == "LC_VERSION_MIN_MACOSX" && $1 == "version" { print $2 }' \
+            | sort -V | tail -n1)"
+        if [ "$(printf '%s\n' "$MIN_MACOS" "$minos" | sort -V | tail -n1)" != "$MIN_MACOS" ]; then
+            fail "${f#"$APP_PATH"/} needs macOS $minos, but the app claims $MIN_MACOS"
         fi
     fi
 done < <(find "$APP_PATH/Contents" -type f -print0)

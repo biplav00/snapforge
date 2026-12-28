@@ -25,10 +25,6 @@ typedef struct {
  * On failure all fields of the returned struct are zero (see CapturedImage). */
 CapturedImage snapforge_capture_fullscreen(uint32_t display);
 
-/* Capture a region. Caller must free result.data via snapforge_free_buffer.
- * On failure all fields of the returned struct are zero (see CapturedImage). */
-CapturedImage snapforge_capture_region(uint32_t display, int32_t x, int32_t y, uint32_t w, uint32_t h);
-
 /* Free a pixel buffer returned by snapforge_capture_*. */
 void snapforge_free_buffer(uint8_t *data, size_t len);
 
@@ -37,6 +33,11 @@ int snapforge_has_permission(void);
 
 /* Request screen capture permission. Returns 1 if granted. */
 int snapforge_request_permission(void);
+
+/* Check the Input Monitoring permission needed to show clicks in recordings.
+ * Returns 1 if granted. Otherwise returns 0, and macOS lists the app under
+ * Input Monitoring and may prompt once. */
+int snapforge_request_click_permission(void);
 
 /* Find display index for a point (in screen coordinates). Returns display index or -1. */
 int snapforge_display_at_point(int32_t x, int32_t y);
@@ -80,7 +81,8 @@ int snapforge_config_save(const char *json);
  * The wrappers below expose the high-level use cases (snapforge-app) which
  * are the only sanctioned entry points for new callers. The remaining
  * primitives above (snapforge_capture_*, snapforge_free_buffer,
- * snapforge_has/request_permission, snapforge_display_*,
+ * snapforge_has/request_permission, snapforge_request_click_permission,
+ * snapforge_display_*,
  * snapforge_default_save_path, snapforge_history_list/delete/clear,
  * snapforge_is_incomplete_mp4, snapforge_config_*, snapforge_free_string)
  * are kept because they are either raw building blocks the use-case layer
@@ -91,26 +93,6 @@ int snapforge_config_save(const char *json);
  * same thread that made the failing call. Caller frees via
  * snapforge_free_string. */
 char *snapforge_app_last_error(void);
-
-/* Stable category of the last error on the calling thread, alongside the
- * human-readable string from snapforge_app_last_error. Values mirror Rust's
- * SnapforgeErrorCode; only ever appended to, never renumbered. Returns
- * SNAPFORGE_ERR_NONE (0) when the last call on this thread succeeded.
- * SNAPFORGE_ERR_PERMISSION_DENIED is reported e.g. when the click tap cannot
- * start for lack of Accessibility permission. */
-typedef enum {
-    SNAPFORGE_ERR_NONE              = 0,
-    SNAPFORGE_ERR_INVALID_INPUT     = 1,
-    SNAPFORGE_ERR_PERMISSION_DENIED = 2,
-    SNAPFORGE_ERR_NOT_FOUND         = 3,
-    SNAPFORGE_ERR_IO                = 4,
-    SNAPFORGE_ERR_ENCODE            = 5,
-    SNAPFORGE_ERR_CAPTURE           = 6,
-    SNAPFORGE_ERR_CONFIG            = 7,
-    SNAPFORGE_ERR_INTERNAL          = 8
-} SnapforgeErrorCode;
-
-int snapforge_app_last_error_code(void);
 
 /* --- Logging bridge --- */
 
@@ -138,19 +120,6 @@ typedef void (*SnapforgeLogCallback)(int level, const char *msg);
  * lifetime. */
 void snapforge_set_log_callback(SnapforgeLogCallback callback);
 
-/* Take a screenshot end-to-end (capture + save + optional clipboard + optional
- * history). req_json fields:
- *   display (u32), region (optional {x,y,width,height}),
- *   output_path (string), format ("png"/"jpg"/"webp"),
- *   quality (u8 1..=100), copy_to_clipboard (bool), add_to_history (bool).
- * Returns a JSON string {"saved_path": "..."} on success, NULL on error
- * (call snapforge_app_last_error for details). saved_path is the file
- * actually written: if output_path already exists, "-1", "-2", ... is
- * appended before the extension, so use saved_path, not output_path.
- * Clipboard copy and history indexing are best-effort (logged, never fail
- * the call). Caller frees via snapforge_free_string. */
-char *snapforge_screenshot(const char *req_json);
-
 /* Save (and optionally clipboard / index) a caller-supplied RGBA bitmap.
  *
  * `rgba` points to `rgba_len` bytes of RGBA8 pixels; `rgba_len` must equal
@@ -159,15 +128,17 @@ char *snapforge_screenshot(const char *req_json);
  *
  * req_json fields:
  *   output_path (optional string; omit/empty for clipboard-only),
- *   format ("png"/"jpg"/"webp", default "png"; ignored when no path),
+ *   format ("png"/"jpg", default "png"; ignored when no path),
  *   quality (u8 1..=100, default 90),
  *   copy_to_clipboard (bool, default false),
  *   add_to_history (bool, default false; ignored when no path).
  *
- * Returns a JSON string {"saved_path": "..." | null} on success, NULL on
- * error (call snapforge_app_last_error). saved_path is the file actually
+ * Returns a JSON string {"saved_path": "..." | null,
+ * "clipboard_error": "..." | null} on success, NULL on error (call
+ * snapforge_app_last_error). saved_path is the file actually
  * written ("-N"-suffixed if output_path already existed). With a path,
- * clipboard copy and history indexing are best-effort; for a clipboard-only
+ * a failed clipboard copy is reported in clipboard_error and history indexing
+ * is best-effort; for a clipboard-only
  * request a clipboard failure returns NULL. Caller frees via
  * snapforge_free_string. */
 char *snapforge_save_prerendered(const uint8_t *rgba, size_t rgba_len,
@@ -179,7 +150,7 @@ char *snapforge_save_prerendered(const uint8_t *rgba, size_t rgba_len,
  * req_json fields (all optional; missing fields take defaults):
  *   display (uint, default 0), region (optional {x,y,width,height}),
  *   output_path (string; empty is rejected), format ("mp4"/"gif", default
- *   "mp4"), fps (u32, default 30, clamped 1..=240), quality
+ *   "mp4"), fps (u32, default 30, clamped 1..=240, GIF 1..=50), quality
  *   ("low"/"medium"/"high", default "medium"), ffmpeg_path (optional string),
  *   add_to_history_on_stop (bool, default false),
  *   show_clicks (bool, default false).
@@ -194,8 +165,8 @@ char *snapforge_save_prerendered(const uint8_t *rgba, size_t rgba_len,
 void *snapforge_record_start(const char *req_json);
 
 /* Stop a use-case recording. Returns 0 on success, -1 on error
- * (call snapforge_app_last_error for details). With add_to_history_on_stop,
- * an empty or incomplete output is not indexed; indexing failures are
+ * (call snapforge_app_last_error for details). On error a playable partial
+ * file may still have been kept. With add_to_history_on_stop, an empty or incomplete output is not indexed; indexing failures are
  * logged only. */
 int snapforge_record_stop(void *handle);
 
@@ -219,31 +190,6 @@ int snapforge_record_resume(void *handle);
 
 /* Free a use-case recording handle. Drops the inner handle if still active. */
 void snapforge_record_free_handle(void *handle);
-
-/* Callback invoked for every global click event by snapforge_clicks_start.
- * Fires on a Rust-owned thread (NOT the caller's main thread); callers must
- * dispatch back to their UI thread themselves. right_click is 1 for
- * right-mouse-down, 0 for left-mouse-down. user_data is the opaque pointer
- * supplied to snapforge_clicks_start; Rust never dereferences it. */
-typedef void (*SnapforgeClickCallback)(double x, double y, int right_click,
-                                       void *user_data);
-
-/* Begin streaming global click events to `callback`. Returns an opaque handle
- * or NULL on failure (typically missing Accessibility / Input Monitoring
- * permission; call snapforge_app_last_error for details). The handle must be
- * stopped via snapforge_clicks_stop and freed via snapforge_clicks_free_handle.
- *
- * `callback` must remain valid for the lifetime of the returned handle.
- * `user_data` must remain valid for the same lifetime if the callback
- * dereferences it. */
-void *snapforge_clicks_start(SnapforgeClickCallback callback, void *user_data);
-
-/* Stop streaming click events. The handle allocation stays valid until
- * snapforge_clicks_free_handle. Returns 0 on success, -1 on error. */
-int snapforge_clicks_stop(void *handle);
-
-/* Free a click handle. Stops the tap if still active. */
-void snapforge_clicks_free_handle(void *handle);
 
 #ifdef __cplusplus
 }
