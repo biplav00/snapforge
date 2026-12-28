@@ -139,25 +139,28 @@ fn remove_if_empty(path: &Path) {
     }
 }
 
+fn is_playable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
+        && !is_incomplete_mp4(&path.to_string_lossy())
+}
+
 /// Stop a recording and wait for the encoder to flush. Consumes the handle.
 /// If `add_to_history_on_stop` was set on the original request, the output
-/// file is added to the history index — best-effort: an empty output (any
-/// format) or an incomplete mp4 is skipped, and an indexing failure is logged
-/// rather than turned into an error (the recording itself succeeded).
+/// file is added to the history index — also when the encoder failed but left
+/// a playable file behind. Best-effort: an empty output (any format) or an
+/// incomplete mp4 is skipped, and an indexing failure is only logged.
 pub fn stop_recording(mut handle: RecordingHandle) -> Result<(), AppError> {
     let inner = handle
         .inner
         .take()
         .ok_or_else(|| AppError::InvalidRequest("recording already stopped".into()))?;
-    if let Err(e) = inner.stop() {
+    let result = inner.stop();
+    if result.is_err() {
         remove_if_empty(&handle.output_path);
-        return Err(e.into());
     }
 
     if handle.add_to_history_on_stop {
-        let non_empty = std::fs::metadata(&handle.output_path).is_ok_and(|m| m.len() > 0);
-        let path_str = handle.output_path.to_string_lossy().into_owned();
-        if non_empty && !is_incomplete_mp4(&path_str) {
+        if is_playable(&handle.output_path) {
             crate::screenshot::index_best_effort(&handle.output_path);
         } else {
             tracing::warn!(
@@ -166,7 +169,7 @@ pub fn stop_recording(mut handle: RecordingHandle) -> Result<(), AppError> {
             );
         }
     }
-    Ok(())
+    result.map_err(Into::into)
 }
 
 /// See [`RecordingHandle::is_alive`].
@@ -210,6 +213,23 @@ mod tests {
         assert!(matches!(req.format, RecordingFormat::Mp4));
         assert!(matches!(req.quality, RecordingQuality::Medium));
         assert!(!req.add_to_history_on_stop);
+    }
+
+    #[test]
+    fn only_non_empty_complete_files_are_playable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        assert!(is_playable(&file("a.gif", b"GIF89a")));
+        assert!(!is_playable(&file("b.gif", b"")));
+        assert!(!is_playable(&file(
+            "c.mp4",
+            b"\0\0\0\x18ftypisom\0\0\0\0isomiso2"
+        )));
+        assert!(!is_playable(&dir.path().join("missing.gif")));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 #include "RecordingController.h"
 
-#include "ClickTap.h"
 #include "RecordingManager.h"
+#include "SnapforgeClient.h"
 #include "TrayIcon.h"
 
 #include <QApplication>
@@ -17,14 +17,10 @@
 
 RecordingController::RecordingController(RecordingManager  *recording,
                                          TrayIcon          *tray,
-                                         ClickTap          *clickTap,
-                                         PreferencesWindow *prefs,
                                          QObject           *parent)
     : QObject(parent),
       m_recording(recording),
-      m_tray(tray),
-      m_clickTap(clickTap),
-      m_prefs(prefs) {
+      m_tray(tray) {
     QObject::connect(m_recording, &RecordingManager::recordingStarted,
                      this, &RecordingController::onStarted);
     QObject::connect(m_recording, &RecordingManager::recordingFinalizing,
@@ -44,44 +40,34 @@ RecordingController::RecordingController(RecordingManager  *recording,
 void RecordingController::onStarted(const QString & /*path*/) {
     m_tray->enterRecordingState(/*paused=*/false);
 
-    // Click ripples are baked into the recording by the encoder (gated by the
-    // same "show clicks" pref). Showing the on-screen overlay would double-draw
-    // them into the captured video, so we don't. ClickTap is used only to probe
-    // Accessibility permission up front and warn — the encoder's own tap fails
-    // silently otherwise.
-    // ponytail: probe-then-stop; the encoder owns rendering now.
-    // Use the pref the manager actually applied to this recording (cached at
-    // start from the saved config) — not the Preferences checkbox, which may
-    // hold an unsaved edit.
-    if (m_recording->showClicksEnabled() && m_clickTap) {
-        if (!m_clickTap->start()) {
-            m_tray->showMessage(
-                "Snapforge — Clicks won't show in the recording",
-                "Grant Accessibility permission in System Settings → "
-                "Privacy & Security to show clicks in recordings.",
-                QSystemTrayIcon::Warning, 5000);
-        }
-        m_clickTap->stop();
+    // The encoder draws the clicks itself but fails silently without the
+    // grant, so check it here. showClicksEnabled() is the setting this
+    // recording started with, not an unsaved Preferences edit.
+    if (m_recording->showClicksEnabled() && !sf::requestClickPermission()) {
+        m_tray->showMessage(
+            "Snapforge — Clicks won't show in the recording",
+            "Allow Snapforge in System Settings → Privacy & Security → "
+            "Input Monitoring to show clicks in recordings.",
+            QSystemTrayIcon::Warning, 5000);
     }
 }
 
 void RecordingController::onStopped(const QString &path) {
     m_tray->leaveRecordingState();
 
-    if (m_clickTap) m_clickTap->stop();
-
-    // Copy the finished recording file to the clipboard as a file URL so the
-    // user can paste it into Finder, Messages, Slack, etc.
-    if (!path.isEmpty() && QFile::exists(path)) {
+    if (path.isEmpty() || !QFile::exists(path)) return;
+    const QString name = QFileInfo(path).fileName();
+    if (m_recording->autoCopyEnabled()) {
+        // As a file URL, so it pastes into Finder, Messages, Slack, etc., and
+        // as plain text for apps that don't take URLs.
         auto *mime = new QMimeData();
         mime->setUrls({ QUrl::fromLocalFile(path) });
-        // Also include the path as plain text for apps that don't take URLs.
         mime->setText(path);
         QGuiApplication::clipboard()->setMimeData(mime);
-        m_tray->showMessage("Snapforge — Recording saved",
-                            "Copied to clipboard: " + QFileInfo(path).fileName(),
-                            QSystemTrayIcon::Information, 3000);
     }
+    m_tray->showMessage("Snapforge — Recording saved",
+                        m_recording->autoCopyEnabled() ? "Copied to clipboard: " + name : name,
+                        QSystemTrayIcon::Information, 3000);
 }
 
 void RecordingController::onPaused() {
@@ -98,7 +84,6 @@ void RecordingController::onError(const QString &message) {
     // recording menu visible after a start-failure makes Stop/Pause clickable
     // for a recording that never began, which then no-ops confusingly.
     m_tray->leaveRecordingState();
-    if (m_clickTap) m_clickTap->stop();
     m_tray->showMessage("Snapforge — Recording Failed", message,
                         QSystemTrayIcon::Warning, 5000);
     // Defer the modal so the recordingError signal completes its delivery

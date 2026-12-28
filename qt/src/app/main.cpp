@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStringList>
+#include <QThreadPool>
 #include <atomic>
 #include <csignal>
 #include <cstdio>
@@ -20,8 +21,8 @@
 #include "PreferencesWindow.h"
 #include "TrayIcon.h"
 #include "RecordingController.h"
-#include "ClickTap.h"
 #include "Logger.h"
+#include "ScreenshotFilename.h"
 #include "Shortcuts.h"
 #include "SnapforgeClient.h"
 #ifdef Q_OS_MACOS
@@ -32,6 +33,13 @@
 // Preferences window — used by the mac hotkey handler below AND by the
 // save/copy paths, so it lives outside the Q_OS_MACOS block.
 static PreferencesWindow *g_prefsRef = nullptr;
+
+static void trayMessage(const QString &title, const QString &text,
+                        QSystemTrayIcon::MessageIcon icon, int ms) {
+    auto *tray = qobject_cast<QSystemTrayIcon *>(
+        qApp->property("systemTray").value<QObject *>());
+    if (tray) tray->showMessage(title, text, icon, ms);
+}
 
 #ifdef Q_OS_MACOS
 #include <Carbon/Carbon.h>
@@ -106,13 +114,9 @@ OSStatus hotkeyHandler(EventHandlerCallRef, EventRef event, void *) {
         // record-toggle path intentionally bypasses this — stopping an
         // in-progress recording is the whole point.
         QApplication::beep();
-        auto *tray = qobject_cast<QSystemTrayIcon *>(
-            qApp->property("systemTray").value<QObject *>());
-        if (tray) {
-            tray->showMessage("Snapforge",
-                              "Capture in progress",
-                              QSystemTrayIcon::Information, 2000);
-        }
+        trayMessage("Snapforge",
+                    "Capture in progress",
+                    QSystemTrayIcon::Information, 2000);
     };
 
     switch (firedID.id) {
@@ -144,12 +148,8 @@ OSStatus hotkeyHandler(EventHandlerCallRef, EventRef event, void *) {
                 // Still finalizing the previous recording: don't open the
                 // region picker for a start that would be rejected anyway.
                 QApplication::beep();
-                auto *tray = qobject_cast<QSystemTrayIcon *>(
-                    qApp->property("systemTray").value<QObject *>());
-                if (tray) {
-                    tray->showMessage("Snapforge", "Still finalizing the previous recording",
-                                      QSystemTrayIcon::Information, 2000);
-                }
+                trayMessage("Snapforge", "Still finalizing the previous recording",
+                            QSystemTrayIcon::Information, 2000);
             } else if (overlayBusy) {
                 notifyBusy();
             } else {
@@ -271,14 +271,10 @@ static QStringList registerAllChords() {
 // isn't only visible in the log.
 static void reportHotkeyFailures(const QStringList &failed) {
     if (failed.isEmpty()) return;
-    auto *tray = qobject_cast<QSystemTrayIcon *>(
-        qApp->property("systemTray").value<QObject *>());
-    if (tray) {
-        tray->showMessage("Snapforge — Hotkeys unavailable",
-                          "Could not register: " + failed.join(", ")
-                              + ". Another app may be using them; change them in Preferences.",
-                          QSystemTrayIcon::Warning, 6000);
-    }
+    trayMessage("Snapforge — Hotkeys unavailable",
+                "Could not register: " + failed.join(", ")
+                + ". Another app may be using them; change them in Preferences.",
+                QSystemTrayIcon::Warning, 6000);
 }
 
 // Remove every registered chord. The dispatch handler stays installed (it's
@@ -320,13 +316,9 @@ static QStringList installAndRegisterGlobalHotkeys() {
 void registerGlobalHotkey() {
     QStringList failed = installAndRegisterGlobalHotkeys();
     if (failed.removeAll(QStringLiteral("global hotkey handler")) > 0) {
-        auto *tray = qobject_cast<QSystemTrayIcon *>(
-            qApp->property("systemTray").value<QObject *>());
-        if (tray) {
-            tray->showMessage("Snapforge — Hotkeys unavailable",
-                              "Global hotkeys could not be installed; use the menu bar icon.",
-                              QSystemTrayIcon::Warning, 6000);
-        }
+        trayMessage("Snapforge — Hotkeys unavailable",
+                    "Global hotkeys could not be installed; use the menu bar icon.",
+                    QSystemTrayIcon::Warning, 6000);
     }
     reportHotkeyFailures(failed);
 }
@@ -402,139 +394,90 @@ static void rustLogCallback(int level, const char *msg) noexcept {
                             QString::fromUtf8(msg));
 }
 
-// Screenshot format index (0/1/2) → file extension. Shared by buildFilename
-// and saveImage so the two can't drift.
-static const char *kFormatExt[] = { "png", "jpg", "webp" };
+// One worker, so two quick captures reach the clipboard in the order they were
+// taken. main() waits for it before anything is torn down.
+static QThreadPool &savePool() {
+    static QThreadPool pool;
+    pool.setMaxThreadCount(1);
+    return pool;
+}
 
-static QString buildFilename(const QString &pattern, int fmt) {
-    QString timestamp = QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss");
-    QString ext = kFormatExt[qBound(0, fmt, 2)];
+// Encoding a large screenshot takes long enough to freeze the UI, so the save
+// or copy runs on savePool() and only the tray messages come back here.
+static void runSave(const QImage &img, const sf::SaveReq &req, bool notifySaved) {
+    if (img.isNull()) return;
+    savePool().start([img, req, notifySaved]() {
+        const QImage rgba = img.convertToFormat(QImage::Format_RGBA8888);
+        auto save = [&rgba](const sf::SaveReq &r) {
+            return sf::savePrerendered(rgba.constBits(),
+                                       static_cast<size_t>(rgba.sizeInBytes()),
+                                       rgba.width(), rgba.height(), r);
+        };
+        const bool toFile = !req.outputPath.isEmpty();
+        const std::optional<sf::SaveResult> res = save(req);
+        // The error is per thread: read it before the next call replaces it.
+        const QString saveError = res ? QString() : sf::lastError();
+        QString copyError = res ? res->clipboardError : (toFile ? QString() : saveError);
 
-    if (pattern.isEmpty()) {
-        return QStringLiteral("screenshot_%1.%2").arg(timestamp, ext);
-    }
+        // Don't lose the capture altogether when only the file failed.
+        if (!res && toFile && req.copyToClipboard) {
+            sf::SaveReq copyOnly;
+            copyOnly.copyToClipboard = true;
+            if (!save(copyOnly)) copyError = sf::lastError();
+        }
 
-    // Replace {date}, {time}, {datetime} tokens
-    QString name = pattern;
-    name.replace("{date}", QDateTime::currentDateTime().toString("yyyy-MM-dd"));
-    name.replace("{time}", QDateTime::currentDateTime().toString("HH-mm-ss"));
-    name.replace("{datetime}", timestamp);
+        // Logged here because at quit the queued tray messages never run.
+        if (toFile && !res)
+            qWarning("Screenshot save failed: %s", qUtf8Printable(saveError));
+        if (!copyError.isEmpty())
+            qWarning("Clipboard copy failed: %s", qUtf8Printable(copyError));
 
-    // Ensure correct extension
-    if (!name.endsWith("." + ext)) {
-        // Remove any existing extension from pattern
-        int dot = name.lastIndexOf('.');
-        if (dot > 0) name.truncate(dot);
-        name += "." + ext;
-    }
-    return name;
+        QMetaObject::invokeMethod(qApp, [=]() {
+            if (toFile && !res) {
+                trayMessage("Snapforge — Save failed",
+                            "Could not save " + QFileInfo(req.outputPath).fileName() +
+                                ": " + saveError,
+                            QSystemTrayIcon::Warning, 5000);
+            } else if (toFile && notifySaved) {
+                // The core may have picked another name (foo-1.png).
+                trayMessage("Snapforge",
+                            "Screenshot saved: " + QFileInfo(res->path).fileName(),
+                            QSystemTrayIcon::Information, 2000);
+            }
+            if (!copyError.isEmpty()) {
+                trayMessage("Snapforge — Copy failed",
+                            "Could not copy the screenshot to the clipboard: " + copyError,
+                            QSystemTrayIcon::Warning, 5000);
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 static void saveImage(const QImage &img) {
-    if (img.isNull()) return;
-    QImage rgba = img.convertToFormat(QImage::Format_RGBA8888);
+    // Read preferences here: they belong to the GUI thread.
+    static const char *kFormatExt[] = { "png", "jpg" };
+    const int fmt = g_prefsRef ? g_prefsRef->screenshotFormat() : 0;
+    const QString ext = QString::fromLatin1(kFormatExt[qBound(0, fmt, 1)]);
+    const QString pattern = g_prefsRef ? g_prefsRef->filenamePattern() : QString();
 
-    // Read preferences
-    int fmt = g_prefsRef ? g_prefsRef->screenshotFormat() : 0;
-    int quality = g_prefsRef ? g_prefsRef->jpgQuality() : 90;
-    QString pattern = g_prefsRef ? g_prefsRef->filenamePattern() : QString();
+    QString dir = g_prefsRef ? g_prefsRef->saveDirectory() : QString();
+    if (dir.isEmpty()) dir = sf::defaultSavePath();
+    if (dir.isEmpty()) dir = QDir::homePath() + "/Pictures/Snapforge";
 
-    // Save directory
-    QString dir;
-    if (g_prefsRef && !g_prefsRef->saveDirectory().isEmpty()) {
-        dir = g_prefsRef->saveDirectory();
-    } else {
-        const QString saveDir = sf::defaultSavePath();
-        dir = !saveDir.isEmpty() ? saveDir : QDir::homePath() + "/Pictures/Snapforge";
-    }
-
-    // Fix #16: if the directory doesn't exist, try to create it. We skip the
-    // QFileInfo::isWritable pre-check — it's unreliable on macOS under
-    // sandboxing / TCC and can return false for paths that are in fact
-    // writable. Let snapforge_save_prerendered attempt the write and surface
-    // the real errno via the tray if it fails.
-    QDir d(dir);
-    if (!d.exists()) {
-        if (!QDir().mkpath(dir)) {
-            auto *tray = qobject_cast<QSystemTrayIcon *>(
-                qApp->property("systemTray").value<QObject *>());
-            if (tray) {
-                tray->showMessage("Snapforge — Save failed",
-                                  "Could not create save directory: " + dir,
-                                  QSystemTrayIcon::Warning, 5000);
-            }
-            qWarning("Save failed: cannot create %s", qPrintable(dir));
-            return;
-        }
-    }
-    QString filename = buildFilename(pattern, fmt);
-    QString path = dir + "/" + filename;
-
-    // Use-case FFI: snapforge_save_prerendered handles encode+write,
-    // (optional) clipboard, and (optional) history indexing in one call.
-    // We pass the Qt-composited RGBA bytes verbatim — same input the
-    // deprecated snapforge_save_image used to take.
-    sf::SaveReq req;
-    req.outputPath = path;
-    req.format = QString::fromLatin1(kFormatExt[qBound(0, fmt, 2)]);
-    req.quality = quality;
-    req.copyToClipboard = false; // copyImage handles that separately
+    sf::SaveReq req; // the core creates the folder if needed
+    req.outputPath = dir + "/" +
+                     buildScreenshotFilename(pattern, ext, QDateTime::currentDateTime());
+    req.format = ext;
+    req.quality = g_prefsRef ? g_prefsRef->jpgQuality() : 90;
+    req.copyToClipboard = g_prefsRef && g_prefsRef->autoCopyEnabled();
     req.addToHistory = true;
-
-    const std::optional<QString> saved =
-        sf::savePrerendered(rgba.constBits(),
-                            static_cast<size_t>(rgba.sizeInBytes()),
-                            rgba.width(), rgba.height(), req);
-    if (saved) {
-        // The core may uniquify the name (foo-1.png) to avoid overwriting an
-        // existing file; report the path it actually wrote.
-        const QString savedPath = saved->isEmpty() ? path : *saved;
-        qDebug("Saved: %s", qPrintable(savedPath));
-
-        // Show notification if enabled
-        if (g_prefsRef && g_prefsRef->showNotifEnabled()) {
-            auto *tray = qobject_cast<QSystemTrayIcon *>(
-                qApp->property("systemTray").value<QObject *>());
-            if (tray) {
-                tray->showMessage("Snapforge", "Screenshot saved: " + QFileInfo(savedPath).fileName(),
-                                  QSystemTrayIcon::Information, 2000);
-            }
-        }
-    } else {
-        const QString errDetail = sf::lastError();
-        auto *tray = qobject_cast<QSystemTrayIcon *>(
-            qApp->property("systemTray").value<QObject *>());
-        if (tray) {
-            tray->showMessage("Snapforge — Save failed",
-                              "Could not write " + filename + " (disk full or permission denied?)",
-                              QSystemTrayIcon::Warning, 5000);
-        }
-        qWarning("Save failed: savePrerendered failed for %s: %s",
-                 qPrintable(path), qPrintable(errDetail));
-    }
+    runSave(img, req, g_prefsRef && g_prefsRef->showNotifEnabled());
 }
 
 static void copyImage(const QImage &img) {
-    if (img.isNull()) return;
-    QImage rgba = img.convertToFormat(QImage::Format_RGBA8888);
-
-    // Clipboard-only: leave outputPath empty so the use case skips encode +
-    // write + history and only touches NSPasteboard.
-    sf::SaveReq req;
+    sf::SaveReq req; // no outputPath: clipboard only
     req.copyToClipboard = true;
-    const std::optional<QString> res =
-        sf::savePrerendered(rgba.constBits(),
-                            static_cast<size_t>(rgba.sizeInBytes()),
-                            rgba.width(), rgba.height(), req);
-    if (res) {
-        qDebug("Copied to clipboard");
-    } else {
-        const QString err = sf::lastError();
-        if (!err.isEmpty())
-            qWarning("Clipboard copy failed: %s", qUtf8Printable(err));
-        else
-            qWarning("Clipboard copy failed");
-    }
+    runSave(img, req, false);
 }
 
 int main(int argc, char *argv[]) {
@@ -618,9 +561,6 @@ int main(int argc, char *argv[]) {
     QObject::connect(&overlay, &OverlayWindow::screenshotReady,
                      [](QImage composited, int /*w*/, int /*h*/) {
         saveImage(composited);
-        if (g_prefsRef && g_prefsRef->autoCopyEnabled()) {
-            copyImage(composited);
-        }
     });
 
     // Handle clipboard copy
@@ -703,13 +643,6 @@ int main(int argc, char *argv[]) {
     };
     auto *paletteFilter = new PaletteFilter(&prefs, &app);
     app.installEventFilter(paletteFilter);
-
-    // Global mouse-down tap. Only started while recording AND the pref is on,
-    // purely to probe the permission grant — a failure surfaces as a tray
-    // banner while the recording continues. Click ripples themselves are baked
-    // into the video by the Rust encoder. ClickTap wraps the snapforge_clicks_*
-    // use-case FFI, so this works on every platform Snapforge ships.
-    ClickTap clickTap;
 
     // Sync prefs → overlay
     auto syncPrefsToOverlay = [&]() {
@@ -816,8 +749,6 @@ int main(int argc, char *argv[]) {
     // overlay/tap toggling + clipboard copy on stop + error modal.
     RecordingController recordingController(&recording,
                                             &tray,
-                                            &clickTap,
-                                            &prefs,
                                             &app);
     Q_UNUSED(recordingController);
 
@@ -852,6 +783,10 @@ int main(int argc, char *argv[]) {
 #endif
 
     int rc = app.exec();
+
+    // Before any destructor: ~RecordingManager may _Exit(), which would cut off
+    // a screenshot that is still being written.
+    savePool().waitForDone();
 
     // Non-mac platforms (and as belt-and-braces for mac if aboutToQuit
     // somehow didn't fire) — globals are raw pointers to stack objects that

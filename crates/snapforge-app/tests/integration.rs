@@ -95,24 +95,3 @@ fn test_region_screenshot_jpg() {
     assert_eq!(img.width(), 200);
     assert_eq!(img.height(), 150);
 }
-
-#[test]
-fn test_region_screenshot_webp() {
-    let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("region.webp");
-    let region = Rect {
-        x: 50,
-        y: 50,
-        width: 100,
-        height: 100,
-    };
-
-    let result = take_screenshot(request(Some(region), path, CaptureFormat::WebP, 90));
-
-    let Some(res) = assert_or_skip("test_region_screenshot_webp", result) else {
-        return;
-    };
-    assert!(res.saved_path.exists());
-    let metadata = std::fs::metadata(&res.saved_path).unwrap();
-    assert!(metadata.len() > 0);
-}

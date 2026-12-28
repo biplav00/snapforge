@@ -2,12 +2,12 @@ pub mod ffmpeg;
 
 use snapforge_domain::Rect;
 use snapforge_storage::config::{RecordingFormat, RecordingQuality};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RecordError {
-    #[error("ffmpeg not found — rebuild the app (qt/scripts/bundle-ffmpeg.sh runs automatically) or install ffmpeg on PATH")]
+    #[error("ffmpeg not found — rebuild the app (packaging/macos/bundle-ffmpeg.sh runs automatically) or install ffmpeg on PATH")]
     FfmpegNotFound,
     #[error("ffmpeg failed to start: {0}")]
     FfmpegSpawnFailed(String),
@@ -31,65 +31,26 @@ pub struct RecordConfig {
     /// If None, will search common locations and system PATH.
     pub ffmpeg_path: Option<PathBuf>,
     /// When true, mouse-click ripples are composited into the recorded frames.
-    /// Requires Accessibility permission for the CGEventTap; if that's denied
+    /// Requires Input Monitoring permission for the CGEventTap; if that's denied
     /// the tap silently no-ops and no ripples are drawn.
     pub show_clicks: bool,
 }
 
 /// Find the FFmpeg binary. Checks:
-/// 1. Provided path (from Tauri resource resolution)
-/// 2. Adjacent to current executable (bundled resource)
+/// 1. Provided path
+/// 2. `ffmpeg` beside the current executable (bundled in the app)
 /// 3. System PATH
 pub fn find_ffmpeg(provided_path: Option<&PathBuf>) -> Result<PathBuf, RecordError> {
-    // Check provided path. Surfaced separately in the log so a non-system
-    // ffmpeg binary path (which can be set via config and would let an
-    // attacker with config-write access run arbitrary code) is at least
-    // visible during incident response.
     if let Some(path) = provided_path {
         if path.exists() {
-            if !is_trusted_ffmpeg_location(path) {
-                tracing::warn!(
-                    "[snapforge] WARNING: using non-system ffmpeg path: {} \
-                     (set via config; verify intent)",
-                    path.display()
-                );
-            }
             return Ok(path.clone());
         }
     }
 
-    // Platform-suffixed name used by Tauri's externalBin sidecars
-    let platform_name = if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
-        "ffmpeg-aarch64-apple-darwin"
-    } else if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
-        "ffmpeg-x86_64-apple-darwin"
-    } else if cfg!(target_os = "windows") {
-        "ffmpeg-x86_64-pc-windows-msvc.exe"
-    } else {
-        "ffmpeg"
-    };
-
-    // Check adjacent to current executable (bundled in app)
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            // Tauri places externalBin sidecars directly next to the main binary
-            // in Contents/MacOS/ with the platform suffix
-            let sidecar = exe_dir.join(platform_name);
-            if sidecar.exists() {
-                return Ok(sidecar);
-            }
-
-            // Also check in a binaries/ subfolder (dev build copies)
-            let bundled_in_subdir = exe_dir.join("binaries").join(platform_name);
-            if bundled_in_subdir.exists() {
-                return Ok(bundled_in_subdir);
-            }
-
-            // Plain "ffmpeg" next to exe (fallback)
-            let beside_exe = exe_dir.join("ffmpeg");
-            if beside_exe.exists() {
-                return Ok(beside_exe);
-            }
+        let bundled = exe.with_file_name(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX));
+        if bundled.exists() {
+            return Ok(bundled);
         }
     }
 
@@ -114,42 +75,6 @@ pub fn find_ffmpeg(provided_path: Option<&PathBuf>) -> Result<PathBuf, RecordErr
     }
 
     Err(RecordError::FfmpegNotFound)
-}
-
-/// Heuristic for "is this an ffmpeg binary in a location we'd expect?". Used
-/// only to gate a warning log — not as an authorization boundary.
-fn is_trusted_ffmpeg_location(path: &Path) -> bool {
-    use std::path::Component;
-    let Ok(abs) = path.canonicalize() else {
-        return false;
-    };
-    // Adjacent to current executable (bundled in app)
-    if let Ok(exe) = std::env::current_exe() {
-        if let Ok(exe_abs) = exe.canonicalize() {
-            if let Some(exe_dir) = exe_abs.parent() {
-                if abs.starts_with(exe_dir) {
-                    return true;
-                }
-            }
-        }
-    }
-    // Conservative allowlist of canonical system locations.
-    const TRUSTED_PREFIXES: &[&str] = &[
-        "/usr/bin",
-        "/usr/local/bin",
-        "/usr/local/Cellar",
-        "/opt/homebrew",
-        "/opt/local/bin",
-        "/snap/bin",
-    ];
-    let abs_str = abs.to_string_lossy();
-    if TRUSTED_PREFIXES.iter().any(|p| abs_str.starts_with(p)) {
-        return true;
-    }
-    // Treat anything under the user's home that isn't in a hidden tmp-ish
-    // directory as suspicious — a tighter heuristic is brittle across distros.
-    let _ = Component::Normal; // silence unused import on some platforms
-    false
 }
 
 #[cfg(test)]
@@ -196,25 +121,20 @@ mod tests {
     }
 
     #[test]
-    fn test_find_ffmpeg_system_path() {
-        // This may fail in environments without ffmpeg, but should not panic
-        let result = find_ffmpeg(None);
-        // We just verify it returns a result (Ok or Err), no panic
-        let _ = result;
+    fn find_ffmpeg_prefers_an_existing_provided_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let provided = dir.path().join("my-ffmpeg");
+        std::fs::write(&provided, b"").unwrap();
+        assert_eq!(find_ffmpeg(Some(&provided)).unwrap(), provided);
     }
 
     #[test]
-    fn test_find_ffmpeg_nonexistent_path() {
-        let bad_path = std::path::PathBuf::from("/nonexistent/ffmpeg");
-        let result = find_ffmpeg(Some(&bad_path));
-        // Should fall through to system PATH search, not panic
-        let _ = result;
-    }
-
-    #[test]
-    fn test_find_ffmpeg_returns_result() {
-        // Just verify find_ffmpeg doesn't panic — returns Some or None.
-        let _ = find_ffmpeg(None);
+    fn find_ffmpeg_never_returns_a_missing_path() {
+        let missing = PathBuf::from("/nonexistent/ffmpeg");
+        match find_ffmpeg(Some(&missing)) {
+            Ok(found) => assert!(found.exists(), "{}", found.display()),
+            Err(e) => assert!(matches!(e, RecordError::FfmpegNotFound)),
+        }
     }
 
     #[test]

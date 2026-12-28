@@ -138,6 +138,21 @@ private slots:
         QVERIFY(sf::test::state().savedConfigJson.isEmpty());
     }
 
+    // The core expands "~" and repairs a bad pattern when it loads the config;
+    // captures must use those values right after a save, not the typed text.
+    void save_usesNormalizedValues() {
+        PreferencesWindow win;
+        for (QLineEdit *e : win.findChildren<QLineEdit *>())
+            if (e->text() == QStringLiteral("/tmp/snaptest"))
+                e->setText(QStringLiteral("~/Shots"));
+        QByteArray stored = knownConfig();
+        stored.replace("/tmp/snaptest", "/Users/me/Shots");
+        sf::test::state().configJson = stored;
+        QMetaObject::invokeMethod(&win, "onSave", Qt::DirectConnection);
+        QVERIFY(sf::test::state().savedConfigJson.contains("~/Shots"));
+        QCOMPARE(win.saveDirectory(), QStringLiteral("/Users/me/Shots"));
+    }
+
     void save_serializesBackThroughSeam() {
         PreferencesWindow win;
         win.show();

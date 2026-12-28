@@ -82,7 +82,6 @@ set(SNAPFORGE_SOURCES
     src/ui/windows/PreferencesWindow.cpp
     src/ui/tray/TrayIcon.cpp
     src/controllers/RecordingController.cpp
-    src/controllers/ClickTap.cpp
 )
 
 if(APPLE)
@@ -314,6 +313,12 @@ if(BUILD_TESTING)
         target_link_libraries(tst_shortcuts PRIVATE "-framework Carbon")
     endif()
 
+    # Screenshot filename pattern expansion (pure).
+    add_executable(tst_filename tests/tst_filename.cpp)
+    target_include_directories(tst_filename PRIVATE src/infra)
+    target_link_libraries(tst_filename PRIVATE Qt6::Test Qt6::Core)
+    add_test(NAME tst_filename COMMAND tst_filename)
+
     # RecordingManager state machine + timing + prefs parsing, through the
     # SnapforgeClient seam against the fake — start/stop/pause paths are now
     # deterministic (no real capture/TCC). GUILESS.
@@ -331,18 +336,6 @@ if(BUILD_TESTING)
         src/infra/Shortcuts.cpp
         src/infra/SnapforgeClient.cpp
     )
-
-    # ClickTap permission probe tested through the SnapforgeClient seam against
-    # the fake — start/stop toggles the tap with no Input Monitoring grant or
-    # real event tap.
-    snapforge_add_fake_test(tst_clicktap
-        tests/tst_clicktap.cpp
-        src/controllers/ClickTap.cpp
-    )
-    # QTEST_MAIN constructs a QGuiApplication; offscreen so it needs no
-    # window server (headless CI).
-    set_tests_properties(tst_clicktap PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # Real SnapforgeClient adapter against the real staticlib, headless-safe
     # paths only — verifies it compiles, links, and round-trips the FFI.

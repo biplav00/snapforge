@@ -8,10 +8,7 @@
 
 namespace sf {
 namespace {
-// Distinct non-null sentinels so handle.valid() is true and a record handle
-// is never equal to a click handle.
-int kRecToken = 0;
-int kClickToken = 0;
+int kRecToken = 0; // non-null sentinel so handle.valid() is true
 } // namespace
 
 QString lastError() { return test::state().lastError; }
@@ -21,16 +18,10 @@ std::optional<QImage> captureFullscreen(uint32_t) {
     img.fill(Qt::red);
     return img;
 }
-std::optional<QImage> captureRegion(uint32_t, const Region &region) {
-    const int w = region.width > 0 ? static_cast<int>(region.width) : 1;
-    const int h = region.height > 0 ? static_cast<int>(region.height) : 1;
-    QImage img(w, h, QImage::Format_RGBA8888);
-    img.fill(Qt::red);
-    return img;
-}
 
 bool hasPermission() { return test::state().hasPermission; }
 bool requestPermission() { return test::state().requestPermissionResult; }
+bool requestClickPermission() { return true; }
 int displayAtPoint(int32_t, int32_t) { return 0; }
 double displayScaleFactor() { return 2.0; }
 QString defaultSavePath() { return QStringLiteral("/fake/Snapforge"); }
@@ -48,9 +39,9 @@ bool configSave(const QByteArray &json) {
     return test::state().configSaveSucceeds;
 }
 
-std::optional<QString> savePrerendered(const uint8_t *, std::size_t, uint32_t,
-                                       uint32_t, const SaveReq &) {
-    return test::state().savePrerenderedResult;
+std::optional<SaveResult> savePrerendered(const uint8_t *, std::size_t, uint32_t,
+                                          uint32_t, const SaveReq &) {
+    return SaveResult{};
 }
 
 RecHandle recordStart(const RecordReq &req) {
@@ -88,20 +79,6 @@ int recordIsAlive(RecHandle handle) {
     if (!handle.valid()) return -1;
     return test::state().recordAlive ? 1 : 0;
 }
-
-ClickHandle clicksStart(ClickCallback, void *) {
-    if (!test::state().clicksStartSucceeds) {
-        test::state().lastError = QStringLiteral("fake: clicks start refused");
-        return ClickHandle{};
-    }
-    test::state().clicksRunning = true;
-    return ClickHandle{&kClickToken};
-}
-bool clicksStop(ClickHandle handle) {
-    test::state().clicksRunning = false;
-    return handle.valid();
-}
-void clicksFreeHandle(ClickHandle) {}
 
 void setLogCallback(LogCallback) {}
 

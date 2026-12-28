@@ -16,6 +16,10 @@
 
 #include "SnapforgeClient.h"
 
+// Quitting mid-finalize waits this long before _Exit. Longer than the Rust worst
+// case (25s stop deadline + 5s kill grace + indexing) so Rust gets to clean up.
+static constexpr std::chrono::seconds kQuitDeadline{40};
+
 RecordingManager::RecordingManager(QObject *parent)
     : QObject(parent)
     , m_timer(new QTimer(this))
@@ -31,16 +35,16 @@ RecordingManager::~RecordingManager()
 {
     // Interactive stopRecording() workers may still be finalizing (normally
     // at most one; more only if the watchdog gave up on a wedged one). Wait
-    // for them under one shared 30s deadline — letting them run detached past
+    // for them under one shared deadline — letting them run detached past
     // main() would have them calling into Rust statics during process
     // teardown (the exact UB documented below).
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    const auto deadline = std::chrono::steady_clock::now() + kQuitDeadline;
     for (StopJob &job : m_stopJobs) {
         if (!job.worker.joinable()) continue;
         if (job.done.wait_until(deadline) == std::future_status::ready) {
             job.worker.join();
         } else {
-            qWarning("RecordingManager: in-flight stop did not finalize within 30s; "
+            qWarning("RecordingManager: in-flight stop did not finalize in time; "
                      "aborting via _Exit to avoid FFI use-after-teardown");
             job.worker.detach();
             std::_Exit(1);
@@ -68,10 +72,7 @@ RecordingManager::~RecordingManager()
         donePromise->set_value();
     });
 
-    // 30s gives ffmpeg enough headroom for moov finalisation on long
-    // recordings without making app quit feel hung in the normal case where
-    // it finishes well under 1s.
-    if (doneFuture.wait_for(std::chrono::seconds(30)) == std::future_status::ready) {
+    if (doneFuture.wait_for(kQuitDeadline) == std::future_status::ready) {
         worker.join();
         return;
     }
@@ -81,7 +82,7 @@ RecordingManager::~RecordingManager()
     // process was tearing them down — undefined behaviour. _Exit terminates
     // the process immediately without running further destructors or atexit
     // hooks, which is strictly safer than racing teardown order.
-    qWarning("RecordingManager: ffmpeg finalize did not complete within 30s; "
+    qWarning("RecordingManager: ffmpeg finalize did not complete in time; "
              "aborting via _Exit to avoid FFI use-after-teardown");
     worker.detach();
     std::_Exit(1);
@@ -114,9 +115,7 @@ void RecordingManager::onTick()
         // stopRecording's atomic exchange still arbitrates against the dtor.
         qWarning("Recording worker exited unexpectedly; finalizing");
         stopRecording();
-        return;
     }
-    emit elapsedChanged(elapsedSeconds());
 }
 
 bool RecordingManager::isPaused() const
@@ -207,10 +206,12 @@ void RecordingManager::reloadPrefs()
     m_prefFps     = 30;
     m_prefQuality = QStringLiteral("medium");
     m_prefShowClicks = false;
+    m_prefAutoCopy = true;
 
     QByteArray cfg = sf::configLoadJson();
     if (!cfg.isEmpty()) {
         QJsonDocument doc = QJsonDocument::fromJson(cfg);
+        m_prefAutoCopy = doc.object().value(QStringLiteral("auto_copy_clipboard")).toBool(true);
         QJsonObject rec = doc.object().value(QStringLiteral("recording")).toObject();
         // Rust serializes enums as unit variants ("Mp4"/"Gif", "Low"/"Medium"/"High").
         QString recFmt = rec.value(QStringLiteral("format")).toString();
@@ -420,6 +421,9 @@ void RecordingManager::finishStop(quint64 gen, bool ok, const QString &err,
         QString detail = QStringLiteral("Recording failed during finalization");
         if (!err.isEmpty()) {
             detail = QStringLiteral("Recording failed: %1").arg(err);
+        }
+        if (QFileInfo(path).size() > 0 && !sf::isIncompleteMp4(path)) {
+            detail += QStringLiteral("\n\nThe part recorded so far was kept: %1").arg(path);
         }
         qCritical("Recording finalize failed: %s", qUtf8Printable(detail));
         emit recordingError(detail);

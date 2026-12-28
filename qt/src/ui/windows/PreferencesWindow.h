@@ -151,7 +151,7 @@ private:
         bool    autoCopy = false;
         bool    showNotif = false;
         bool    rememberRegion = false;
-        int     screenshotFormat = 0; // 0 = PNG, 1 = JPG, 2 = WebP
+        int     screenshotFormat = 0; // 0 = PNG, 1 = JPG
         int     jpgQuality = 90;
         QString filenamePattern;
         bool    showClicks = false;
@@ -166,7 +166,6 @@ private:
     QButtonGroup *m_screenshotFmtGroup = nullptr;
     QPushButton  *m_fmtPngBtn   = nullptr;
     QPushButton  *m_fmtJpgBtn   = nullptr;
-    QPushButton  *m_fmtWebpBtn  = nullptr;
     QSlider      *m_quality      = nullptr;
     QLabel       *m_qualityLabel = nullptr;
     QLineEdit    *m_filenamePattern = nullptr;

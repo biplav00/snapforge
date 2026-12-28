@@ -837,16 +837,9 @@ void OverlayWindow::emitRecordRegion() {
     // Persist before exitRecordSelectMode clears the selection.
     rememberCurrentRegion();
 
-    // sel is in WIDGET-LOCAL coords (0-based), and the overlay is sized to
-    // exactly one display, so the region is always within that one display —
-    // no cross-display span is possible. Use THIS overlay's screen for the DPR.
-    // (The old `screen.geometry().contains(sel)` search compared local coords
-    // against GLOBAL screen rects: on a secondary display it matched the primary
-    // and applied the primary's DPR, and on a secondary larger than the primary
-    // it matched nothing and wrongly rejected the recording.)
-    QScreen *selScreen = this->screen();
-    double dpr = selScreen ? selScreen->devicePixelRatio()
-                           : sf::displayScaleFactor();
+    // sel is widget-local and the overlay covers exactly one display, so no
+    // cross-display span is possible.
+    const double dpr = captureScale();
     QRect pixelRegion(
         static_cast<int>(sel.x()      * dpr),
         static_cast<int>(sel.y()      * dpr),

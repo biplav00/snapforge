@@ -2,7 +2,6 @@
 
 #include <QApplication>
 #include <QFileDialog>
-#include <QTextStream>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QJsonDocument>
@@ -21,12 +20,12 @@
 #include <QStyle>
 
 #include <QPlainTextEdit>
-#include <QClipboard>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QScrollBar>
 #include <QUrl>
 
+#include "RevealInFinder.h"
 #include "SnapforgeClient.h"
 #include "Logger.h"
 #include "Shortcuts.h"
@@ -417,12 +416,10 @@ QWidget *PreferencesWindow::buildScreenshotsTab()
 
     m_fmtPngBtn  = new QPushButton(QStringLiteral("PNG"),  w);
     m_fmtJpgBtn  = new QPushButton(QStringLiteral("JPG"),  w);
-    m_fmtWebpBtn = new QPushButton(QStringLiteral("WebP"), w);
     m_fmtPngBtn->setToolTip(QStringLiteral("PNG — lossless"));
     m_fmtJpgBtn->setToolTip(QStringLiteral("JPG — lossy, uses the quality setting"));
-    m_fmtWebpBtn->setToolTip(QStringLiteral("WebP — lossless (quality setting does not apply)"));
 
-    for (auto *btn : {m_fmtPngBtn, m_fmtJpgBtn, m_fmtWebpBtn}) {
+    for (auto *btn : {m_fmtPngBtn, m_fmtJpgBtn}) {
         btn->setCheckable(true);
         btn->setFixedWidth(90);
         fmtRow->addWidget(btn);
@@ -433,27 +430,22 @@ QWidget *PreferencesWindow::buildScreenshotsTab()
 
     m_screenshotFmtGroup->addButton(m_fmtPngBtn,  0);
     m_screenshotFmtGroup->addButton(m_fmtJpgBtn,  1);
-    m_screenshotFmtGroup->addButton(m_fmtWebpBtn, 2);
 
     // Update styles when selection changes
     auto updateFmtStyles = [this]() {
         m_fmtPngBtn->setStyleSheet(cardStyle(m_fmtPngBtn->isChecked()));
         m_fmtJpgBtn->setStyleSheet(cardStyle(m_fmtJpgBtn->isChecked()));
-        m_fmtWebpBtn->setStyleSheet(cardStyle(m_fmtWebpBtn->isChecked()));
         onScreenshotFormatChanged();
     };
     // Initial style
     m_fmtPngBtn->setStyleSheet(cardStyle(true));
     m_fmtJpgBtn->setStyleSheet(cardStyle(false));
-    m_fmtWebpBtn->setStyleSheet(cardStyle(false));
 
     connect(m_screenshotFmtGroup, &QButtonGroup::idClicked, this, [updateFmtStyles](int) {
         updateFmtStyles();
     });
 
     // — Quality —
-    // Only JPG is lossy: PNG and WebP (the encoder writes lossless WebP) both
-    // ignore the quality value, so the slider is disabled for them.
     layout->addWidget(makeSectionLabel(QStringLiteral("JPG Quality"), w));
 
     auto *qualRow = new QHBoxLayout;
@@ -476,7 +468,7 @@ QWidget *PreferencesWindow::buildScreenshotsTab()
     });
 
     auto *qualHint = new QLabel(
-        QStringLiteral("Applies to JPG only. PNG and WebP are saved lossless."), w);
+        QStringLiteral("Applies to JPG only. PNG is lossless."), w);
     qualHint->setWordWrap(true);
     qualHint->setStyleSheet(QStringLiteral(
         "QLabel { color: %1; font-size: 11px; background: transparent; }").arg(g_theme.textMuted));
@@ -939,30 +931,29 @@ QWidget *PreferencesWindow::buildPermissionsTab()
 
     form->addWidget(makeSeparator(w));
 
-    // Note on accessibility (used by click tracking overlay).
-    form->addWidget(makeSectionLabel(QStringLiteral("Accessibility (Optional)"), w));
-    auto *axDesc = new QLabel(
+    form->addWidget(makeSectionLabel(QStringLiteral("Input Monitoring (Optional)"), w));
+    auto *inputDesc = new QLabel(
         QStringLiteral("Needed only if you enable click visualisation in recordings. "
-                       "Grant via System Settings → Privacy & Security → Accessibility."),
+                       "Grant via System Settings → Privacy & Security → Input Monitoring."),
         w);
-    axDesc->setWordWrap(true);
-    axDesc->setStyleSheet(QStringLiteral(
+    inputDesc->setWordWrap(true);
+    inputDesc->setStyleSheet(QStringLiteral(
         "QLabel { color: %1; font-size: 12px; background: transparent; }"
     ).arg(g_theme.textMuted));
-    form->addWidget(axDesc);
+    form->addWidget(inputDesc);
 
-    auto *axBtn = new QPushButton(QStringLiteral("Open Accessibility Settings"), w);
-    axBtn->setStyleSheet(defaultBtnStyle());
-    connect(axBtn, &QPushButton::clicked, []() {
+    auto *inputBtn = new QPushButton(QStringLiteral("Open Input Monitoring Settings"), w);
+    inputBtn->setStyleSheet(defaultBtnStyle());
+    connect(inputBtn, &QPushButton::clicked, []() {
         QProcess::startDetached(
             QStringLiteral("open"),
-            {QStringLiteral("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")}
+            {QStringLiteral("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")}
         );
     });
-    auto *axBtnRow = new QHBoxLayout;
-    axBtnRow->addWidget(axBtn);
-    axBtnRow->addStretch();
-    form->addLayout(axBtnRow);
+    auto *inputBtnRow = new QHBoxLayout;
+    inputBtnRow->addWidget(inputBtn);
+    inputBtnRow->addStretch();
+    form->addLayout(inputBtnRow);
 
     form->addStretch();
     return w;
@@ -1213,7 +1204,7 @@ void PreferencesWindow::onBrowseDirectory()
 
 void PreferencesWindow::onScreenshotFormatChanged()
 {
-    // Only JPG (id 1) is lossy; PNG and WebP are written lossless.
+    // Only JPG (id 1) is lossy.
     bool needsQuality = (m_screenshotFmtGroup &&
                          m_screenshotFmtGroup->checkedId() == 1);
     if (m_quality) m_quality->setEnabled(needsQuality);
@@ -1448,7 +1439,6 @@ void PreferencesWindow::rebuildThemedUi()
     if (auto *b = m_screenshotFmtGroup->button(fmtId)) b->setChecked(true);
     m_fmtPngBtn->setStyleSheet(cardStyle(m_fmtPngBtn->isChecked()));
     m_fmtJpgBtn->setStyleSheet(cardStyle(m_fmtJpgBtn->isChecked()));
-    m_fmtWebpBtn->setStyleSheet(cardStyle(m_fmtWebpBtn->isChecked()));
     m_quality->setValue(quality);
     m_filenamePattern->setText(pattern);
 
@@ -1533,14 +1523,11 @@ void PreferencesWindow::loadConfig()
     QString fmt = obj.value(QStringLiteral("screenshot_format")).toString();
     if (fmt == QStringLiteral("Jpg") || fmt == QStringLiteral("JPG")) {
         m_fmtJpgBtn->setChecked(true);
-    } else if (fmt == QStringLiteral("WebP") || fmt == QStringLiteral("Webp")) {
-        m_fmtWebpBtn->setChecked(true);
     } else {
         m_fmtPngBtn->setChecked(true);
     }
     m_fmtPngBtn->setStyleSheet(cardStyle(m_fmtPngBtn->isChecked()));
     m_fmtJpgBtn->setStyleSheet(cardStyle(m_fmtJpgBtn->isChecked()));
-    m_fmtWebpBtn->setStyleSheet(cardStyle(m_fmtWebpBtn->isChecked()));
 
     // — Quality —
     int quality = obj.value(QStringLiteral("jpg_quality")).toInt(90);
@@ -1673,8 +1660,7 @@ bool PreferencesWindow::saveConfig()
 
     // — Screenshots —
     QString fmt = QStringLiteral("Png");
-    if (m_fmtJpgBtn->isChecked())       fmt = QStringLiteral("Jpg");
-    else if (m_fmtWebpBtn->isChecked()) fmt = QStringLiteral("WebP");
+    if (m_fmtJpgBtn->isChecked()) fmt = QStringLiteral("Jpg");
     obj[QStringLiteral("screenshot_format")] = fmt;
     obj[QStringLiteral("jpg_quality")]       = m_quality->value();
     obj[QStringLiteral("filename_pattern")]  = m_filenamePattern->text();
@@ -1709,6 +1695,12 @@ bool PreferencesWindow::saveConfig()
     QByteArray jsonBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     bool ok = sf::configSave(jsonBytes);
     if (ok) {
+        // The core repairs some values (expands "~", replaces a bad pattern):
+        // show and use what it stored, not what was typed.
+        if (loadConfigObject(&obj)) {
+            m_saveDir->setText(obj.value(QStringLiteral("save_directory")).toString());
+            m_filenamePattern->setText(obj.value(QStringLiteral("filename_pattern")).toString());
+        }
         m_savedJson = obj;
         snapshotSavedPrefs();
         showStatus(QStringLiteral("Saved."), false);
@@ -1841,49 +1833,12 @@ QWidget *PreferencesWindow::buildLogsTab()
 
     ctrlRow->addStretch();
 
-    auto *copyBtn = new QPushButton(QStringLiteral("Copy"), w);
-    copyBtn->setStyleSheet(defaultBtnStyle());
-    connect(copyBtn, &QPushButton::clicked, this, [this]() {
-        QApplication::clipboard()->setText(m_logView->toPlainText());
-        m_statusLabel->setText(QStringLiteral("Logs copied."));
-        QTimer::singleShot(2000, this, [this]() { m_statusLabel->clear(); });
-    });
-    ctrlRow->addWidget(copyBtn);
-
     auto *revealBtn = new QPushButton(QStringLiteral("Reveal in Finder"), w);
     revealBtn->setStyleSheet(defaultBtnStyle());
     connect(revealBtn, &QPushButton::clicked, this, []() {
-        QString path = Logger::instance()->filePath();
-        if (QFileInfo::exists(path)) {
-            QProcess::startDetached(QStringLiteral("open"),
-                {QStringLiteral("-R"), path});
-        } else {
-            QProcess::startDetached(QStringLiteral("open"),
-                {QFileInfo(path).absolutePath()});
-        }
+        revealInFinder(Logger::instance()->filePath());
     });
     ctrlRow->addWidget(revealBtn);
-
-    auto *saveBtn = new QPushButton(QStringLiteral("Save…"), w);
-    saveBtn->setStyleSheet(defaultBtnStyle());
-    connect(saveBtn, &QPushButton::clicked, this, [this]() {
-        const QString dest = QFileDialog::getSaveFileName(
-            this, QStringLiteral("Export Logs"),
-            QStringLiteral("snapforge-log.txt"),
-            QStringLiteral("Text files (*.txt *.log)"));
-        if (dest.isEmpty()) return;
-        QFile out(dest);
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            m_statusLabel->setText(QStringLiteral("Export failed."));
-            return;
-        }
-        QTextStream ts(&out);
-        for (const auto &e : Logger::instance()->recent())
-            ts << e.formatted() << '\n';
-        m_statusLabel->setText(QStringLiteral("Logs exported."));
-        QTimer::singleShot(2000, this, [this]() { m_statusLabel->clear(); });
-    });
-    ctrlRow->addWidget(saveBtn);
 
     auto *clearBtn = new QPushButton(QStringLiteral("Clear"), w);
     clearBtn->setStyleSheet(defaultBtnStyle());

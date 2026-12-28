@@ -2,7 +2,7 @@
 //!
 //! This crate sits above the domain/capture/encode/storage crates and
 //! orchestrates them into single end-to-end operations (take a screenshot,
-//! start a recording, stream click events). It knows nothing about C ABI;
+//! start a recording). It knows nothing about C ABI;
 //! the FFI lives one layer above in `snapforge-ffi`.
 //!
 //! Use cases accept a request DTO and return a result DTO (or a handle for
@@ -11,7 +11,6 @@
 
 use thiserror::Error;
 
-pub mod clicks;
 pub mod recording;
 pub mod screenshot;
 
@@ -37,16 +36,9 @@ pub enum AppError {
     Storage(#[from] snapforge_storage::history::HistoryError),
     #[error("invalid request: {0}")]
     InvalidRequest(String),
-    /// A required OS permission (e.g. Accessibility for the click tap) is
-    /// missing.
-    #[error("permission denied: {0}")]
-    PermissionDenied(String),
     /// Filesystem failure outside a sub-crate (e.g. reserving an output path).
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    /// Unexpected internal failure (thread spawn, etc.).
-    #[error("internal error: {0}")]
-    Internal(String),
 }
 
 /// Atomically reserve a not-yet-existing output path derived from `path`.

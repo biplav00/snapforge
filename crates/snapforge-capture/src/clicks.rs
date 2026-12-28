@@ -3,7 +3,7 @@
 //! Captures global mouse click events via CGEventTap on macOS.
 //! Maintains a queue of recent clicks that can be composited into recording frames.
 
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy)]
@@ -23,38 +23,21 @@ pub struct ClickEvent {
 
 /// Thread-safe queue of recent click events.
 ///
-/// Two consumers read from a tracker: the recording frame compositor polls
-/// [`recent_into`](Self::recent_into) (it samples the most-recent clicks every
-/// frame), while an event-driven consumer can install a [sink](Self::set_sink)
-/// to be pushed each click as it happens. The bounded `Vec` always retains the
-/// last 64 clicks regardless of whether a sink is attached.
+/// The recording frame compositor polls [`recent_into`](Self::recent_into)
+/// every frame. The bounded `Vec` retains the last 64 clicks.
 #[derive(Clone, Default)]
 pub struct ClickTracker {
     clicks: Arc<Mutex<Vec<ClickEvent>>>,
-    /// Optional event sink: when set, every `add` also forwards the click here.
-    /// Shared across clones so the macOS tap's clone feeds the same channel.
-    sink: Arc<Mutex<Option<mpsc::Sender<ClickEvent>>>>,
 }
 
 impl ClickTracker {
     pub fn new() -> Self {
         Self {
             clicks: Arc::new(Mutex::new(Vec::new())),
-            sink: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Install (or replace) an event sink. Every subsequent [`add`](Self::add)
-    /// also sends the click to `tx`, letting a consumer react as events arrive
-    /// instead of polling. A disconnected receiver simply drops events — the
-    /// bounded queue still caps memory.
-    pub fn set_sink(&self, tx: mpsc::Sender<ClickEvent>) {
-        if let Ok(mut sink) = self.sink.lock() {
-            *sink = Some(tx);
-        }
-    }
-
-    /// Add a click to the queue (and forward it to the sink, if any).
+    /// Add a click to the queue.
     pub fn add(&self, x: f64, y: f64, right_click: bool) {
         let event = ClickEvent {
             x,
@@ -68,13 +51,6 @@ impl ClickTracker {
             if clicks.len() > 64 {
                 let drop = clicks.len() - 64;
                 clicks.drain(0..drop);
-            }
-        }
-        // Forward event-driven. Held briefly and never together with the
-        // `clicks` lock above, so the two can't deadlock.
-        if let Ok(sink) = self.sink.lock() {
-            if let Some(tx) = sink.as_ref() {
-                let _ = tx.send(event);
             }
         }
     }
@@ -105,7 +81,7 @@ impl ClickTracker {
 
     /// Start the macOS event tap that feeds this tracker.
     /// Returns a handle that stops the tap when dropped.
-    /// Requires Accessibility permission.
+    /// Requires Input Monitoring permission.
     #[cfg(target_os = "macos")]
     pub fn start_macos_tap(&self) -> Option<MacOSClickTapHandle> {
         macos_tap::start(self.clone())
@@ -115,10 +91,28 @@ impl ClickTracker {
 #[cfg(target_os = "macos")]
 pub use macos_tap::MacOSClickTapHandle;
 
+/// True if the click tap may listen for events. When the Input Monitoring
+/// grant is missing, macOS adds the app to its list and may prompt once.
+#[cfg(target_os = "macos")]
+pub fn request_permission() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGRequestListenEventAccess() -> bool;
+    }
+    // SAFETY: no arguments; available since macOS 10.15.
+    unsafe { CGRequestListenEventAccess() }
+}
+
+/// There is no click tap, and so no grant to miss, off macOS.
+#[cfg(not(target_os = "macos"))]
+pub fn request_permission() -> bool {
+    true
+}
+
 /// Rate limiter for re-enabling a click tap that macOS disabled.
 ///
 /// A tap gets disabled transiently (callback over its time budget) or
-/// persistently (Accessibility revoked — every re-enable is immediately
+/// persistently (Input Monitoring revoked — every re-enable is immediately
 /// followed by another disable). Allow at most `max` re-enables in a burst;
 /// a burst ends once `window` passes with no disable, after which the budget
 /// resets. A long session therefore survives any number of isolated
@@ -189,26 +183,6 @@ mod tests {
         let r = t.recent(10_000);
         assert_eq!(r.len(), 1);
         assert!(r[0].right_click);
-    }
-
-    #[test]
-    fn set_sink_forwards_each_add_and_still_queues() {
-        // Event-driven path: a click is pushed to the sink as it happens, and
-        // the Vec consumer (recording compositor) still sees it too.
-        let t = ClickTracker::new();
-        let (tx, rx) = std::sync::mpsc::channel();
-        t.set_sink(tx);
-        t.add(3.0, 4.0, true);
-        let ev = rx
-            .recv_timeout(std::time::Duration::from_secs(1))
-            .expect("click should be forwarded to the sink");
-        assert_eq!(ev.x, 3.0);
-        assert!(ev.right_click);
-        assert_eq!(
-            t.recent(10_000).len(),
-            1,
-            "Vec consumer still sees the click"
-        );
     }
 
     #[test]
@@ -294,10 +268,10 @@ mod tests {
         assert_eq!(l.on_disable(t0 + Duration::from_secs(179)), Some(1));
     }
 
-    // Tap creation requires Accessibility permission and a live CGSession;
+    // Tap creation requires Input Monitoring permission and a live CGSession;
     // skip in CI / sandbox by default.
     #[cfg(target_os = "macos")]
-    #[ignore = "requires Accessibility permission and a live CGSession; not available in CI"]
+    #[ignore = "requires Input Monitoring permission and a live CGSession; not available in CI"]
     #[test]
     fn test_macos_tap_start_drop() {
         let t = ClickTracker::new();
@@ -331,7 +305,7 @@ mod macos_tap {
     const KCG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
     const KCG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
     /// Emitted when CG disables our tap because our callback took too long
-    /// OR because Accessibility permission was revoked. Value: 0xFFFFFFFE.
+    /// OR because Input Monitoring permission was revoked. Value: 0xFFFFFFFE.
     const KCG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
     /// Emitted when the tap was disabled via `CGEventTapEnable(false)`.
     const KCG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
@@ -452,7 +426,7 @@ mod macos_tap {
         let data = ManuallyDrop::new(unsafe { std::ptr::read(arc_ptr) });
 
         // Handle tap-disabled notifications. macOS disables a tap when our
-        // callback exceeds the time budget or when Accessibility permission
+        // callback exceeds the time budget or when Input Monitoring permission
         // is revoked mid-session; we have to explicitly re-enable it.
         if event_type == KCG_EVENT_TAP_DISABLED_BY_TIMEOUT
             || event_type == KCG_EVENT_TAP_DISABLED_BY_USER_INPUT
@@ -479,7 +453,7 @@ mod macos_tap {
                 } else {
                     tracing::error!(
                         "[clicks] event tap disabled (type 0x{:x}); giving up after {} re-enables \
-                         within {:?} — Accessibility permission may have been revoked",
+                         within {:?} — Input Monitoring permission may have been revoked",
                         event_type,
                         MAX_REENABLE_ATTEMPTS,
                         REENABLE_WINDOW
@@ -550,7 +524,7 @@ mod macos_tap {
 
             if tap.is_null() {
                 tracing::error!(
-                    "[clicks] CGEventTapCreate failed — accessibility permission required"
+                    "[clicks] CGEventTapCreate failed — Input Monitoring permission required"
                 );
                 // Free the raw Arc pointer we created.
                 unsafe {

@@ -45,6 +45,8 @@ private slots:
     void stop_success_emitsStopped();
     void stop_missingOutputFile_emitsError();
     void stop_whenIdle_emitsNothing();
+    void autoCopy_followsSavedConfig();
+    void stop_failureWithKeptFile_namesTheFile();
     void start_rejectedWhileStopping();
     void stop_emitsFinalizingAndIsBusyUntilDone();
     void deadWorker_detectedByTimer_emitsErrorAndGoesIdle();
@@ -245,6 +247,38 @@ void TestRecordingManager::stop_missingOutputFile_emitsError() {
     QCOMPARE(stoppedSpy.count(), 0);
     QCOMPARE(errorSpy.count(), 1);
     QVERIFY(!mgr.isRecording());
+}
+
+void TestRecordingManager::stop_failureWithKeptFile_namesTheFile() {
+    sf::test::state().recordStopSucceeds = false;
+    RecordingManager mgr;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSignalSpy errorSpy(&mgr, &RecordingManager::recordingError);
+
+    mgr.startRecording(0, QRect(), dir.path());
+    mgr.stopRecording(); // nothing on disk
+    QVERIFY(errorSpy.wait(5000));
+    QVERIFY(!errorSpy.takeFirst().at(0).toString().contains(dir.path()));
+
+    mgr.startRecording(0, QRect(), dir.path());
+    QFile f(mgr.outputPath());
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("partial");
+    f.close();
+    mgr.stopRecording();
+    QVERIFY(errorSpy.wait(5000));
+    QVERIFY(errorSpy.takeFirst().at(0).toString().contains(f.fileName()));
+}
+
+void TestRecordingManager::autoCopy_followsSavedConfig() {
+    RecordingManager mgr;
+    sf::test::state().configJson = R"({"auto_copy_clipboard": false})";
+    mgr.reloadPrefs();
+    QVERIFY(!mgr.autoCopyEnabled());
+    sf::test::state().configJson = R"({"auto_copy_clipboard": true})";
+    mgr.reloadPrefs();
+    QVERIFY(mgr.autoCopyEnabled());
 }
 
 void TestRecordingManager::stop_whenIdle_emitsNothing() {

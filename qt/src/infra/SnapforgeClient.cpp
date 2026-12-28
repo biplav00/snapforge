@@ -6,7 +6,6 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonValue>
 
 #include "snapforge_ffi.h"
 
@@ -35,15 +34,6 @@ QByteArray toJson(const QJsonObject &obj) {
     return QJsonDocument(obj).toJson(QJsonDocument::Compact);
 }
 
-// Parse {"saved_path": "..."|null} -> QString (null/missing -> empty string).
-std::optional<QString> parseSavedPath(char *resultJson) {
-    if (!resultJson) return std::nullopt; // failure; see lastError()
-    const QString json = takeOwnedString(resultJson);
-    const QJsonObject obj = QJsonDocument::fromJson(json.toUtf8()).object();
-    const QJsonValue v = obj.value("saved_path");
-    return v.isString() ? v.toString() : QString();
-}
-
 } // namespace
 
 QString lastError() { return takeOwnedString(snapforge_app_last_error()); }
@@ -63,20 +53,9 @@ std::optional<QImage> captureFullscreen(uint32_t display) {
     }();
 }
 
-std::optional<QImage> captureRegion(uint32_t display, const Region &region) {
-    CapturedImage img = snapforge_capture_region(display, region.x, region.y,
-                                                 region.width, region.height);
-    if (!img.data || img.width == 0 || img.height == 0) return std::nullopt;
-    QImage owned = QImage(img.data, static_cast<int>(img.width),
-                          static_cast<int>(img.height),
-                          QImage::Format_RGBA8888)
-                       .copy();
-    snapforge_free_buffer(img.data, img.len);
-    return owned;
-}
-
 bool hasPermission() { return snapforge_has_permission() == 1; }
 bool requestPermission() { return snapforge_request_permission() == 1; }
+bool requestClickPermission() { return snapforge_request_click_permission() == 1; }
 int displayAtPoint(int32_t x, int32_t y) { return snapforge_display_at_point(x, y); }
 double displayScaleFactor() { return snapforge_display_scale_factor(); }
 QString defaultSavePath() { return takeOwnedString(snapforge_default_save_path()); }
@@ -108,9 +87,9 @@ bool configSave(const QByteArray &json) {
     return snapforge_config_save(json.constData()) == 0;
 }
 
-std::optional<QString> savePrerendered(const uint8_t *rgba, std::size_t rgbaLen,
-                                       uint32_t width, uint32_t height,
-                                       const SaveReq &req) {
+std::optional<SaveResult> savePrerendered(const uint8_t *rgba, std::size_t rgbaLen,
+                                          uint32_t width, uint32_t height,
+                                          const SaveReq &req) {
     QJsonObject o;
     if (!req.outputPath.isEmpty()) o["output_path"] = req.outputPath;
     o["format"] = req.format;
@@ -119,7 +98,12 @@ std::optional<QString> savePrerendered(const uint8_t *rgba, std::size_t rgbaLen,
     o["add_to_history"] = req.addToHistory;
     char *res = snapforge_save_prerendered(rgba, rgbaLen, width, height,
                                            toJson(o).constData());
-    return parseSavedPath(res);
+    if (!res) return std::nullopt; // failure; see lastError()
+    // null in the JSON becomes an empty string
+    const QJsonObject out =
+        QJsonDocument::fromJson(takeOwnedString(res).toUtf8()).object();
+    return SaveResult{out.value("saved_path").toString(),
+                      out.value("clipboard_error").toString()};
 }
 
 RecHandle recordStart(const RecordReq &req) {
@@ -144,14 +128,6 @@ int recordIsAlive(RecHandle handle) { return snapforge_record_is_alive(handle.p)
 QString recordOutputPath(RecHandle handle) {
     return takeOwnedString(snapforge_record_output_path(handle.p));
 }
-
-ClickHandle clicksStart(ClickCallback callback, void *userData) {
-    // sf::ClickCallback and SnapforgeClickCallback have the same signature.
-    return ClickHandle{snapforge_clicks_start(
-        reinterpret_cast<SnapforgeClickCallback>(callback), userData)};
-}
-bool clicksStop(ClickHandle handle) { return snapforge_clicks_stop(handle.p) == 0; }
-void clicksFreeHandle(ClickHandle handle) { snapforge_clicks_free_handle(handle.p); }
 
 void setLogCallback(LogCallback callback) {
     snapforge_set_log_callback(reinterpret_cast<SnapforgeLogCallback>(callback));
