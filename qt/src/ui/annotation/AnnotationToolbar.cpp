@@ -83,7 +83,7 @@ static const QList<ToolEntry> k_tools = {
     { ToolType::Freehand,    IconKind::Freehand,   "Freehand" },
     { ToolType::Text,        IconKind::Text,       "Text" },
     { ToolType::Highlight,   IconKind::Highlight,  "Highlight" },
-    { ToolType::Blur,        IconKind::Blur,       "Blur" },
+    { ToolType::Blur,        IconKind::Blur,       "Redact (solid box)" },
     { ToolType::Steps,       IconKind::Steps,      "Step numbers" },
     { ToolType::ColorPicker, IconKind::ColorPicker, "Color picker" },
     { ToolType::Measure,     IconKind::Measure,    "Measure" },
@@ -179,25 +179,10 @@ void drawIcon(QPainter &p, IconKind kind, const QColor &color)
         p.drawLine(QPointF(5, 21), QPointF(19, 21));
         break;
     }
-    case IconKind::Blur: {
-        static const qreal kOpacity[3][3] = {
-            { .34, .62, .30 },
-            { .62, .92, .58 },
-            { .30, .58, .30 },
-        };
-        static const qreal kPos[3] = { 4.0, 9.8, 15.6 };
-
-        p.setPen(Qt::NoPen);
-        for (int row = 0; row < 3; ++row) {
-            for (int col = 0; col < 3; ++col) {
-                QColor cell = color;
-                cell.setAlphaF(cell.alphaF() * kOpacity[row][col]);
-                p.setBrush(cell);
-                p.drawRoundedRect(QRectF(kPos[col], kPos[row], 4.4, 4.4), 1, 1);
-            }
-        }
+    case IconKind::Blur:
+        p.setBrush(color);
+        p.drawRoundedRect(QRectF(4, 7, 16, 10), 1, 1);
         break;
-    }
     case IconKind::Steps: {
         p.setPen(pen(1.6));
         p.drawEllipse(QPointF(12, 12), 8, 8);

@@ -60,9 +60,8 @@ static void renderLine(QPainter &p, const LineData &d, const QColor &color, int 
 }
 
 static void renderDottedLine(QPainter &p, const DottedLineData &d, const QColor &color, int strokeWidth) {
-    double sw = static_cast<double>(strokeWidth);
     QPen pen(color, strokeWidth, Qt::CustomDashLine, Qt::RoundCap, Qt::RoundJoin);
-    pen.setDashPattern({sw * 3.0, sw * 3.0});
+    pen.setDashPattern({3.0, 3.0}); // in units of the pen width
     p.setPen(pen);
     p.drawLine(QPointF(d.startX, d.startY), QPointF(d.endX, d.endY));
 }
@@ -99,56 +98,10 @@ static void renderHighlight(QPainter &p, const HighlightData &d, const QColor &c
     p.restore();
 }
 
-static void renderBlur(QPainter &p, const BlurData &raw, const QImage &screenshotRegion) {
-    // The in-progress drag stores signed width/height (the canvas normalises
-    // only on release), so a drag up/left has negative extents and the block
-    // loops below would never run — normalise here so the live preview shows.
-    BlurData d = raw;
-    if (d.width < 0)  { d.x += d.width;  d.width  = -d.width; }
-    if (d.height < 0) { d.y += d.height; d.height = -d.height; }
-
-    if (screenshotRegion.isNull()) {
-        // Fallback: dashed rect
-        QPen pen(Qt::gray, 1, Qt::DashLine);
-        p.setPen(pen);
-        p.setBrush(Qt::NoBrush);
-        p.drawRect(QRectF(d.x, d.y, d.width, d.height).normalized());
-        return;
-    }
-
-    int blockSize = std::max(2, d.intensity);
-    int rx = static_cast<int>(d.x);
-    int ry = static_cast<int>(d.y);
-    int rw = static_cast<int>(d.width);
-    int rh = static_cast<int>(d.height);
-
-    int imgW = screenshotRegion.width();
-    int imgH = screenshotRegion.height();
-
-    // Annotation coords are widget-logical but the screenshot crop is at
-    // device-pixel scale (DPR tagged by AnnotationCanvas::setRegion) — scale
-    // sample coords or Retina samples the wrong location. Blocks are laid out
-    // in logical coords; sampling each block's scaled center keeps the
-    // pixelation visually block-aligned.
-    const double imgDpr = screenshotRegion.devicePixelRatio() > 0.0
-                          ? screenshotRegion.devicePixelRatio() : 1.0;
-
-    for (int by = 0; by < rh; by += blockSize) {
-        for (int bx = 0; bx < rw; bx += blockSize) {
-            // Sample center pixel of block (logical → device pixels)
-            int cx = static_cast<int>((rx + bx + blockSize / 2) * imgDpr);
-            int cy = static_cast<int>((ry + by + blockSize / 2) * imgDpr);
-
-            // Clamp to image bounds
-            cx = std::max(0, std::min(cx, imgW - 1));
-            cy = std::max(0, std::min(cy, imgH - 1));
-
-            QColor c = screenshotRegion.pixelColor(cx, cy);
-            int blockW = std::min(blockSize, rw - bx);
-            int blockH = std::min(blockSize, rh - by);
-            p.fillRect(QRectF(d.x + bx, d.y + by, blockW, blockH), c);
-        }
-    }
+// Solid on purpose: text hidden by a blur or pixelation can sometimes be
+// worked out again. Rounded outward so a fractional edge shows nothing.
+static void renderBlur(QPainter &p, const BlurData &d) {
+    p.fillRect(QRectF(d.x, d.y, d.width, d.height).normalized().toAlignedRect(), Qt::black);
 }
 
 static void renderSteps(QPainter &p, const StepsData &d, const QColor &color, int strokeWidth) {
@@ -272,7 +225,7 @@ void render(QPainter &p, const Annotation &a, const QImage &screenshotRegion) {
         } else if constexpr (std::is_same_v<T, HighlightData>) {
             renderHighlight(p, data, a.color);
         } else if constexpr (std::is_same_v<T, BlurData>) {
-            renderBlur(p, data, screenshotRegion);
+            renderBlur(p, data);
         } else if constexpr (std::is_same_v<T, StepsData>) {
             renderSteps(p, data, a.color, a.strokeWidth);
         } else if constexpr (std::is_same_v<T, MeasureData>) {

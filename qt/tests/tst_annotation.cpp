@@ -15,6 +15,7 @@
 #include <QWidget>
 
 #include "AnnotationCanvas.h"
+#include "AnnotationRenderer.h"
 #include "AnnotationState.h"
 
 namespace {
@@ -62,6 +63,52 @@ private slots:
         QCOMPARE(std::get<RectData>(st.annotations().at(0).data).x, 6.0);
         st.redo();
         QCOMPARE(std::get<ArrowData>(st.annotations().at(1).data).startX, -4.0);
+    }
+
+    // A redact box is solid and hides every pixel it touches, also with
+    // fractional edges.
+    void redact_fractionalBox_isSolidToTheEdge() {
+        for (int dpr : {1, 2}) {
+            QImage out(60 * dpr, 60 * dpr, QImage::Format_ARGB32_Premultiplied);
+            out.setDevicePixelRatio(dpr);
+            out.fill(Qt::blue); // whatever stays blue was not covered
+            Annotation a;
+            a.tool = ToolType::Blur;
+            BlurData b{};
+            b.x = 50.5; b.y = 50.5; b.width = -40.0; b.height = -40.0;
+            a.data = b;
+            QPainter p(&out);
+            p.setRenderHint(QPainter::Antialiasing);
+            AnnotationRenderer::render(p, a);
+            p.end();
+            for (int y = 10 * dpr; y < 51 * dpr; ++y)
+                for (int x = 10 * dpr; x < 51 * dpr; ++x)
+                    QCOMPARE(out.pixelColor(x, y), QColor(Qt::black));
+        }
+    }
+
+    // Dashes scale with the width once, so a line 4x as wide has 1/4 the dashes.
+    void dottedLine_dashLengthScalesLinearly() {
+        auto dashes = [](int width) {
+            QImage out(1200, 40, QImage::Format_ARGB32_Premultiplied);
+            out.fill(Qt::white);
+            Annotation a;
+            a.tool = ToolType::DottedLine;
+            a.color = Qt::black;
+            a.strokeWidth = width;
+            a.data = DottedLineData{10, 20, 1190, 20};
+            QPainter p(&out);
+            AnnotationRenderer::render(p, a);
+            p.end();
+            int n = 0;
+            for (int x = 1; x < out.width(); ++x)
+                n += out.pixelColor(x, 20).lightness() < 128 &&
+                     out.pixelColor(x - 1, 20).lightness() >= 128;
+            return n;
+        };
+        const int thin = dashes(1), thick = dashes(4);
+        QVERIFY2(qAbs(thin - 4 * thick) <= 4,
+                 qPrintable(QStringLiteral("%1 vs %2").arg(thin).arg(thick)));
     }
 
     void offsetAll_zeroIsNoop() {

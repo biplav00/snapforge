@@ -76,12 +76,11 @@ struct HighlightData {
     double height;
 };
 
-struct BlurData {
+struct BlurData { // drawn as a solid box ("Redact" in the UI)
     double x;
     double y;
     double width;
     double height;
-    int intensity = 10;
 };
 
 struct StepsData {
