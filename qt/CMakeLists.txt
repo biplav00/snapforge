@@ -22,7 +22,7 @@ endif()
 # and the MACOSX_DEPLOYMENT_TARGET the Rust staticlib is built with (qt/build.sh
 # and CI export it) so no object in the bundle silently requires a newer OS.
 # Must be set before project().
-set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version")
+set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "Minimum macOS version")
 
 project(snapforge-qt LANGUAGES CXX)
 

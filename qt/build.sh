@@ -23,7 +23,7 @@ RUST_TARGET_DIR="$ROOT_DIR/target/$PROFILE_DIR"
 # Minimum macOS for every artefact: the Rust staticlib (rustc/cc read this env
 # var) must match CMAKE_OSX_DEPLOYMENT_TARGET in qt/CMakeLists.txt and
 # LSMinimumSystemVersion in qt/Info.plist.in.
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
 # SNAPFORGE_UNIVERSAL=1 opts into a universal (arm64 + x86_64) build. Default
 # (unset / not "1") behaviour is unchanged: a single host-arch cargo build and

@@ -4,7 +4,7 @@
 # The shipped bundle redistributes FFmpeg (GPL, with x264/x265 and other
 # Homebrew codec libraries) and Qt (LGPLv3), so their licence texts, the exact
 # versions shipped, and where to get the source must travel with the binary
-# (the source itself ships next to the DMG; see collect-sources.sh).
+# (the source is offered on request; see THIRD_PARTY_NOTICES.md).
 #
 #   Licenses/THIRD_PARTY_NOTICES.md   overview + source offer (from packaging/macos)
 #   Licenses/ffmpeg/                  COPYING.* + `ffmpeg -L` + `ffmpeg -version`
