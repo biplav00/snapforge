@@ -259,3 +259,26 @@ jobs:
             --title "v$NEXT" \
             --notes-file release-notes.md \
             --verify-tag
+
+      # The public biplav00/releases keeps only the newest version of each app.
+      # Secret: RELEASES_TOKEN (fine-grained, contents: write on biplav00/releases only).
+      - name: Publish in the public releases repo
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GH_REPO: biplav00/releases
+          VERSION: ${{ needs.version.outputs.next }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::Secret RELEASES_TOKEN is missing"; exit 1; }
+          FILE=Snapforge-${VERSION#v}.dmg
+          cp "dist/Snapforge-$VERSION.dmg" "$FILE"
+          title="Snapforge ${VERSION#v}"
+          if ! gh release view snapforge >/dev/null 2>&1; then
+            gh release create snapforge "$FILE" --latest=false --title "$title" --notes "Latest build of Snapforge."
+            exit 0
+          fi
+          # The new file goes up before the old one is removed, so there is always one to download.
+          gh release upload snapforge "$FILE" --clobber
+          gh release edit snapforge --title "$title"
+          gh release view snapforge --json assets -q '.assets[].name' | while read -r old; do
+            [ "$old" = "$FILE" ] || gh release delete-asset snapforge "$old" --yes
+          done
