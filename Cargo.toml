@@ -1,19 +1,14 @@
 [workspace]
 resolver = "2"
-members = [
-    "crates/snapforge-domain",
-    "crates/snapforge-capture",
-    "crates/snapforge-encode",
-    "crates/snapforge-storage",
-    "crates/snapforge-app",
-    "crates/snapforge-ffi",
-]
+members = ["app", "crates/*"]
+
+[workspace.package]
+version = "1.4.3"
+publish = false
 
 [workspace.dependencies]
-# Structured diagnostics. Crates emit via the `tracing` macros; the FFI layer
-# installs a subscriber that bridges records to the Qt logger (see
-# snapforge-ffi). `tracing-subscriber` is only needed where a subscriber is
-# installed, so it's pulled in directly by snapforge-ffi rather than here.
+# Structured diagnostics. Crates emit via the `tracing` macros; only the app
+# (app/) installs a subscriber.
 tracing = "0.1"
 # Data-parallel pixel work (channel-swap, encode prep) on the screenshot path.
 rayon = "1"
@@ -23,9 +18,6 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 strip = true
-# A Rust panic unwinding across the extern "C" FFI boundary into Qt is UB.
-# Abort instead of unwind so a panic terminates cleanly rather than corrupting the C++ stack.
-# Cargo forces unwind for test/bench builds regardless, so the test suite is unaffected.
 panic = "abort"
 
 [profile.dev]

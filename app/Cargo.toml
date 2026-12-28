@@ -1,0 +1,19 @@
+[package]
+name = "snapforge"
+version.workspace = true
+edition = "2024"
+publish.workspace = true
+
+[dependencies]
+snapforge-core = { path = "../crates/core" }
+snapforge-capture = { path = "../crates/capture" }
+snapforge-draw = { path = "../crates/draw" }
+snapforge-storage = { path = "../crates/storage" }
+global-hotkey = "0.11"
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit"] }
+image = { version = "0.25", default-features = false }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

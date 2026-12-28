@@ -49,7 +49,7 @@ What you see must match the saved file exactly.
 3. Tray, shortcuts, notifications.
 4. Recording controls and border.
 5. History and Preferences.
-6. macOS packaging.
+6. macOS packaging, with our own small ffmpeg (H.264 and GIF only) instead of the full Homebrew one.
 7. Windows: overlay, tray, shortcuts, recording, installer. Then the first release.
 8. Linux X11. Wayland is its own project.
 

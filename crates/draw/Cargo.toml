@@ -1,0 +1,12 @@
+[package]
+name = "snapforge-draw"
+version.workspace = true
+edition = "2024"
+publish.workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false }
+tiny-skia = "0.12"
+
+[lints]
+workspace = true
