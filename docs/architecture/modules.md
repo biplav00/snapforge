@@ -14,7 +14,7 @@ The single old `snapforge-core` crate was split into focused crates plus a use-c
 | `crates/snapforge-capture` | Screen capture backends + global click tap. | `capture::capture_fullscreen`, `capture::capture_region`, `display_count`, `has/request_permission`, `display_at_point`, `display_scale_factor`, `clicks::macos_tap` (CGEventTap on its own CFRunLoop thread; tracks left + right via the `right_click: bool` field) |
 | `crates/snapforge-encode` | Image and video encoding. | `format::save_image`, `format::encode_image`, `record::ffmpeg::{start_recording, RecordingHandle}`, `record::RecordConfig` |
 | `crates/snapforge-storage` | Persistent I/O — config, clipboard, history. | `clipboard::copy_image_to_clipboard`, `config::AppConfig`, `history::ScreenshotHistory` (mutations — `add_entry`/`remove_entry`/`clear`/`update` — are associated fns that do load→modify→save under one process-wide lock; durable `write_atomic` = unique temp + fsync + rename), `history::is_incomplete_mp4` |
-| `crates/snapforge-app` | High-level use cases — orchestrate the leaf crates into single end-to-end operations. **This is what `snapforge-ffi` wraps.** | `screenshot::{take_screenshot, save_prerendered}`, `recording::{start_recording, stop_recording, pause_recording, resume_recording, RecordingHandle}`, `clicks::start_click_tracking` (forwarder thread blocks on the capture tracker's event-sink channel — no polling), `AppError`. The `*Request` DTOs (`ScreenshotRequest`, `SavePrerenderedRequest`, `RecordingRequest`) are the **canonical serde schema** the FFI deserializes JSON straight into — one definition of every field, default, and enum spelling. |
+| `crates/snapforge-app` | High-level use cases — orchestrate the leaf crates into single end-to-end operations. **This is what `snapforge-ffi` wraps.** | `screenshot::{take_screenshot, save_prerendered}`, `recording::{start_recording, stop_recording, pause_recording, resume_recording, RecordingHandle}`, `AppError`. The `*Request` DTOs (`ScreenshotRequest`, `SavePrerenderedRequest`, `RecordingRequest`) are the **canonical serde schema** the FFI deserializes JSON straight into — one definition of every field, default, and enum spelling. |
 
 ### `crates/snapforge-ffi`
 
@@ -27,7 +27,7 @@ C ABI wrapper. Translates Rust types ↔ C types. Owns lifetime registries.
 
 - All exported strings are `*mut c_char`. Caller must `snapforge_free_string`.
 - All exported buffers are `*mut u8` + `len`. Caller must `snapforge_free_buffer(ptr, len)`. **Length must match what was returned** — `BUFFER_REGISTRY` rejects the free and leaks rather than corrupt the heap.
-- Opaque handles (recording, clicks) are `*mut c_void`. Tracked in `HANDLE_REGISTRY`. Unknown pointers are rejected without dereferencing. In-band magic word catches use-after-free.
+- Opaque recording handles are `*mut c_void`. Tracked in `HANDLE_REGISTRY`. Unknown pointers are rejected without dereferencing. In-band magic word catches use-after-free.
 - All errors flow through one thread-local `LAST_APP_ERROR` (errno-style: read it on the thread that made the call). Read via `snapforge_app_last_error()` (returns owned string). The legacy per-domain `LAST_RECORDING_ERROR` was removed alongside the recording primitives in Phase 2D.
 
 ## Qt frontend (`qt/src/`)
@@ -40,7 +40,7 @@ Grouped subfolders. Restructure Phase 1 + Phase 1 part 2 (tray + recording contr
 |------|---------|
 | `app/main.cpp` | App entry, DI, hotkey registration, top-level object lifetimes. ~560 LOC — no more icon drawing, menu builders, or recording-signal slot bodies inline (down from ~849 LOC pre-Phase-1). |
 | `infra/Logger.{h,cpp}` | App-wide log buffer surfaced in Preferences → Logs tab |
-| `infra/SnapforgeClient.{h,cpp}` | The Qt-side **FFI seam adapter** — the only TU that `#include`s `snapforge_ffi.h`. Exposes typed `sf::` calls (`takeScreenshot`, `recordStart`, `clicksStart`, `configLoadJson`, …) that hide JSON assembly, `snapforge_app_last_error()` retrieval, and string/buffer freeing. `SnapforgeClientFake.cpp` (+ `SnapforgeClientTesting.h`) is a second adapter swapped in at **link time** for tests — no real FFI, display, or TCC grant. Adoption is **complete** — every Qt consumer (`main.cpp`, `OverlayWindow`, `RecordingManager`, `PreferencesWindow`, `HistoryWindow`, `ClickTap`, `Shortcuts`, `AnnotationCanvas`) goes through `sf::`, and `SnapforgeClient.cpp` is the only translation unit that `#include`s `snapforge_ffi.h`. Fake-backed tests: `tst_clicktap`, `tst_recordingmanager`, `tst_preferences`; real-adapter tests: `tst_snapforgeclient`, `tst_smoke`. See `CONTEXT.md`. |
+| `infra/SnapforgeClient.{h,cpp}` | The Qt-side **FFI seam adapter** — the only TU that `#include`s `snapforge_ffi.h`. Exposes typed `sf::` calls (`savePrerendered`, `recordStart`, `configLoadJson`, …) that hide JSON assembly, `snapforge_app_last_error()` retrieval, and string/buffer freeing. `SnapforgeClientFake.cpp` (+ `SnapforgeClientTesting.h`) is a second adapter swapped in at **link time** for tests — no real FFI, display, or TCC grant. Adoption is **complete** — every Qt consumer (`main.cpp`, `OverlayWindow`, `RecordingManager`, `PreferencesWindow`, `HistoryWindow`, `RecordingController`, `Shortcuts`, `AnnotationCanvas`) goes through `sf::`, and `SnapforgeClient.cpp` is the only translation unit that `#include`s `snapforge_ffi.h`. Fake-backed tests: `tst_recordingmanager`, `tst_preferences`; real-adapter tests: `tst_snapforgeclient`, `tst_smoke`. See `CONTEXT.md`. |
 
 ### Capture surface (`src/capture/`, `src/ui/overlay/`)
 
@@ -82,8 +82,7 @@ Self-contained. Used after a screenshot before save.
 
 | File | Purpose |
 |------|---------|
-| `controllers/RecordingController.{h,cpp}` | Wires `RecordingManager`'s `recordingStarted/Stopped/Paused/Resumed/Error` signals to tray state, click-tap permission probing, clipboard-copy-on-stop of the finished file URL, and the deferred `QMessageBox` error modal. Constructed in main with refs to `RecordingManager`, `TrayIcon`, `ClickTap` (all platforms), and `PreferencesWindow`. |
-| `controllers/ClickTap.{h,cpp}` | Platform-agnostic global mouse-down listener. Calls the clicks use case through `SnapforgeClient` (`sf::clicksStart/Stop/FreeHandle`) rather than raw FFI — so it's unit-testable against the fake (`tst_clicktap`) — the platform tap lives in `snapforge-capture::clicks`. Re-dispatches the FFI callback (Rust-owned thread) to the Qt main thread via `QMetaObject::invokeMethod`. Emits `clicked(QPoint, bool rightClick)`. Replaces the previous macOS-only `ClickEventTap.{h,mm}` (Phase 2C). |
+| `controllers/RecordingController.{h,cpp}` | Wires `RecordingManager`'s `recordingStarted/Stopped/Paused/Resumed/Error` signals to tray state, the Input Monitoring check for click markers, clipboard-copy-on-stop of the finished file URL, and the deferred `QMessageBox` error modal. Constructed in main with refs to `RecordingManager` and `TrayIcon`. |
 
 ### Click visualizer (`src/ui/overlay/`)
 
@@ -92,7 +91,7 @@ Self-contained. Used after a screenshot before save.
 | `ui/overlay/ClickIndicatorOverlay.{h,cpp}` | Transparent click-through Qt window spanning virtual desktop. Draws ~500ms expanding ring per click (red=left, blue=right). |
 | `ui/overlay/ClickIndicatorOverlayMac.mm` | macOS-only window-level + Space behaviour (`NSScreenSaverWindowLevel`, ignores mouse, joins all Spaces). Manages CF types manually — **not** built with ARC. |
 
-The click tap that feeds this overlay is `controllers/ClickTap.{h,cpp}` (listed above). The macOS `CGEventTap` now lives in `snapforge-capture::clicks`; the previous Qt-side `ClickEventTap.{h,mm}` was deleted in Phase 2C.
+The macOS `CGEventTap` that feeds the click markers lives in `snapforge-capture::clicks`.
 
 ### Platform observers (`src/platform/macos/`)
 

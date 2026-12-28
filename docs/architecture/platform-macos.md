@@ -23,8 +23,8 @@ From `qt/CMakeLists.txt`:
 
 | Permission | Plist key | Triggered by | Used for |
 |------------|-----------|--------------|----------|
-| Screen Recording | `NSScreenCaptureUsageDescription` | First `snapforge_capture_*`, `snapforge_screenshot`, or `snapforge_record_start` call | Capture frames, list windows |
-| Input Monitoring | `NSInputMonitoringUsageDescription` | First `CGEventTapCreate` call | Click visualizer + (future) global click logging |
+| Screen Recording | `NSScreenCaptureUsageDescription` | First `snapforge_capture_*` or `snapforge_record_start` call | Capture frames, list windows |
+| Input Monitoring | `NSInputMonitoringUsageDescription` | Starting a recording with "show clicks" on | Click markers (a listen-only tap needs this, not Accessibility) |
 
 **Pinning grants**: `qt/CMakeLists.txt` ad-hoc-signs the bundle with `--identifier com.snapforge.app`. If this identifier changes, macOS treats it as a different app and the user must re-grant Screen Recording. **Do not change.**
 
@@ -51,9 +51,7 @@ Phase 2C consolidated the previously-duplicated CGEventTap. The tap now lives in
 - Runs on a dedicated CFRunLoop thread spawned by `start()`.
 - Records `ClickEvent { x, y, right_click: bool, ... }` into a shared tracker. `x`/`y` are global desktop **points** (CoreGraphics global space), not physical pixels.
 
-`crates/snapforge-app/src/clicks.rs::start_click_tracking` adds a forwarder thread that polls the tracker every ~16ms (~60Hz) and invokes the user-supplied C callback. Exposed to Qt via `snapforge_clicks_start/stop/free_handle`.
-
-Qt-side wrapper: `qt/src/controllers/ClickTap.{h,cpp}` — a thin platform-agnostic `QObject` that re-dispatches the Rust callback onto the Qt main thread via `QMetaObject::invokeMethod` before emitting `clicked(QPoint, bool rightClick)`. The old `qt/src/ClickEventTap.{h,mm}` (and its later `qt/src/platform/macos/` copy) was deleted in Phase 2C.
+The encoder polls the tracker for each frame. Qt only calls `snapforge_request_click_permission` when a recording starts, to warn if the grant is missing.
 
 ## ScreenCaptureKit
 
@@ -63,7 +61,7 @@ Qt-side wrapper: `qt/src/controllers/ClickTap.{h,cpp}` — a thin platform-agnos
 - **Screenshots**: SCK `SCScreenshotManager captureImageWithFilter:configuration:completionHandler:` is the primary path. It uses a full-display filter with no excluded windows, so it captures the menu bar, the Dock and every window, the same content the CG path captured. The config asks for native pixel size, BGRA, sRGB and no cursor, and the capture has a 3 s timeout. The deprecated `CGDisplayCreateImage` is only a fallback, used when SCK fails (timeout, error, no Screen Recording grant) or returns an all-black frame. SCK can return black for some fullscreen-Space apps (commit `6982101`). The first non-black image wins. If both images are black, the black image is returned rather than an error, because the screen may really be black. Without the grant (`CGPreflightScreenCaptureAccess` false), SCK is skipped entirely, so no TCC prompt is raised and the CG path behaves as before. Qt shows the region overlay only after the capture completes, so the overlay never appears in the shot.
 - **Recording**: `RecordingSource` uses `StreamCapture` (one `SCStream`, frames pushed to an `SCStreamOutput` delegate) and falls back to `CaptureContext` (one `SCScreenshotManager` screenshot per frame) if the stream can't start. Both return `CaptureError::NoDisplay` once the display goes offline (`CGDisplayIsOnline`). See `recording-pipeline.md`.
 - **Colour management**: all captured pixels are sRGB. The SCK paths (screenshots, the stream, and the per-frame fallback) set `SCStreamConfiguration.colorSpaceName = kCGColorSpaceSRGB`. A CGImage whose colour space isn't named `kCGColorSpaceSRGB` is redrawn by CoreGraphics into an sRGB bitmap context (`PremultipliedFirst | ByteOrder32Little`, so BGRA in memory, alpha forced to 255) before its bytes are read. This covers `CGDisplayCreateImage` output, which is in the display's profile, often Display P3. Before this change, Display P3 bytes were saved untagged and colours shifted. MP4s are tagged BT.709, whose primaries match sRGB.
-- **OS guard**: the minimum OS is macOS 14 (`LSMinimumSystemVersion`). The SCK paths still check `NSProcessInfo isOperatingSystemAtLeastVersion` at runtime: 12.3 for `SCShareableContent`, and 14.0 for `SCScreenshotManager` and `SCStream` capture. On an older system they return `CaptureError::CaptureFailed` instead of hitting objc2's missing-class panic.
+- **OS guard**: the minimum OS is macOS 15 (`LSMinimumSystemVersion`; the bundled Homebrew ffmpeg needs it, and `build_dmg.sh` checks every binary). The SCK paths still check `NSProcessInfo isOperatingSystemAtLeastVersion` at runtime: 12.3 for `SCShareableContent`, and 14.0 for `SCScreenshotManager` and `SCStream` capture. On an older system they return `CaptureError::CaptureFailed` instead of hitting objc2's missing-class panic.
 - **Frameworks**: the Rust staticlib needs ScreenCaptureKit, CoreGraphics, CoreMedia, **CoreVideo** (the `CVPixelBuffer*` calls in the stream callback), CoreFoundation, Foundation, AppKit, IOKit, IOSurface, Security and Carbon. These are listed in `qt/CMakeLists.txt` for the app and the test targets.
 - **Pixel size**: `CGDisplayBounds × (mode pixelWidth / mode width)`, so rotated displays report rotated dimensions.
 - **Pixel format**: the CGImage converters read the image's bytes directly only when the image is sRGB and 32 bpp / 8 bpc little-endian alpha-first (BGRA in memory). Any other image, whether it has a different layout or a non-sRGB colour space, goes through the sRGB redraw described above. `NoneSkipFirst` images get alpha forced to 255. The stream path accepts only non-planar `32BGRA` pixel buffers.
@@ -72,10 +70,10 @@ Qt-side wrapper: `qt/src/controllers/ClickTap.{h,cpp}` — a thin platform-agnos
 
 ## Recording → ffmpeg child process
 
-- Binary location at runtime: `Snapforge.app/Contents/MacOS/ffmpeg-aarch64-apple-darwin` (single arm64 build).
+- Binary location at runtime: `Snapforge.app/Contents/MacOS/ffmpeg` (single arm64 build).
 - Dylibs at runtime: `Snapforge.app/Contents/Frameworks/lib{avcodec,avformat,avutil,swresample,swscale,avfilter,avdevice,x264,x265,vpx,dav1d,SvtAv1Enc,webp,mp3lame,opus}.*.dylib`.
 - `packaging/macos/bundle-ffmpeg.sh` (POST_BUILD step) copies binaries from Homebrew, rewrites `LC_LOAD_DYLIB` entries from `/opt/homebrew/...` → `@executable_path/../Frameworks/...`, then re-ad-hoc-signs.
-- `find_ffmpeg()` in `crates/snapforge-encode/src/record/mod.rs` resolves the binary at start time: explicit path → sidecar adjacent to executable → `binaries/` subdir → system PATH. Non-system paths log a warning (defends against config-driven RCE).
+- `find_ffmpeg()` in `crates/snapforge-encode/src/record/mod.rs` resolves the binary at start time: explicit path → `ffmpeg` beside the executable → system PATH.
 
 ## Code signing
 
@@ -106,7 +104,7 @@ Snapforge.app/
 │   ├── Info.plist                    (from Info.plist.in)
 │   ├── MacOS/
 │   │   ├── Snapforge                 (main binary)
-│   │   └── ffmpeg-aarch64-apple-darwin
+│   │   └── ffmpeg
 │   ├── Frameworks/
 │   │   ├── QtCore.framework/         (via macdeployqt)
 │   │   ├── QtGui.framework/
