@@ -37,7 +37,7 @@ Snapshot::Snapshot() {
 QString Snapshot::chord(const QString &actionKey) const {
     const QString stored = m_hotkeys.value(QStringLiteral("global")).toObject()
                                .value(actionKey).toString();
-    return stored.isEmpty() ? defaultChordFor(actionKey) : stored;
+    return stored.isEmpty() || isAppSettingsChord(stored) ? defaultChordFor(actionKey) : stored;
 }
 
 QString Snapshot::chord(const QString &section, const QString &actionId,
@@ -198,7 +198,15 @@ bool toQtKey(const QString &chord, int *key, Qt::KeyboardModifiers *mods) {
     return true;
 }
 
+bool isAppSettingsChord(const QString &chord) {
+    int key = 0;
+    Qt::KeyboardModifiers mods;
+    return toQtKey(chord, &key, &mods) && key == Qt::Key_Comma && mods == Qt::ControlModifier;
+}
+
 bool isValidGlobalChord(const QString &chord) {
+    if (isAppSettingsChord(chord))
+        return false;
     // A global hotkey without Cmd/Ctrl/Alt (bare "A", or "Shift+A") would
     // swallow ordinary typing system-wide, so it is never valid.
     unsigned mods = 0;

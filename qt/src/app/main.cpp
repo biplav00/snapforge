@@ -251,7 +251,9 @@ static QStringList registerAllChords() {
         uint32_t vk = 0, mods = 0;
         hotKeyID.id = hotkeyIdFor(key);
         g_hotkeys[i] = nullptr;
-        if (shortcuts::isValidGlobalChord(chord) && shortcuts::toCarbon(chord, &vk, &mods)) {
+        if (chord.isEmpty()) {
+            // Not bound: nothing to register, and not a failure.
+        } else if (shortcuts::isValidGlobalChord(chord) && shortcuts::toCarbon(chord, &vk, &mods)) {
             const QByteArray name = QStringLiteral("%1 (%2)").arg(chord, key).toUtf8();
             if (!registerHotkeyChecked(vk, mods, hotKeyID, &g_hotkeys[i], name.constData()))
                 failed << label;

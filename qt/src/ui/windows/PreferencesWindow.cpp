@@ -648,7 +648,7 @@ const HotkeyDef kHotkeyDefs[] = {
     {"global", "fullscreen",  "Capture Fullscreen", "Cmd+Shift+F"},
     {"global", "record",      "Record",            "Cmd+Shift+R"},
     {"global", "history",     "History",           "Cmd+Shift+H"},
-    {"global", "preferences", "Preferences",       "Cmd+,"},
+    {"global", "preferences", "Preferences",       ""},
     // Tools
     {"tools", "arrow",        "Arrow",          "A"},
     {"tools", "rect",         "Rectangle",      "R"},
@@ -658,7 +658,7 @@ const HotkeyDef kHotkeyDefs[] = {
     {"tools", "freehand",     "Freehand",       "F"},
     {"tools", "text",         "Text",           "T"},
     {"tools", "highlight",    "Highlight",      "H"},
-    {"tools", "blur",         "Blur",           "B"},
+    {"tools", "blur",         "Redact",         "B"},
     {"tools", "steps",        "Steps",          "N"},
     {"tools", "colorpicker",  "Color Picker",   "I"},
     {"tools", "measure",      "Measure",        "M"},
@@ -1273,7 +1273,10 @@ QString PreferencesWindow::validateBeforeSave() const
         if (row.section == QLatin1String("global")) {
             // System-wide Carbon hotkeys: need a real modifier and a key the
             // registration path can map, or they silently never register.
-            if (!shortcuts::isValidGlobalChord(row.shortcut)) {
+            if (shortcuts::isAppSettingsChord(row.shortcut)) {
+                problems << QStringLiteral("Global shortcut %1 would stop ⌘, from opening "
+                                           "Settings in other apps.").arg(label);
+            } else if (!shortcuts::isValidGlobalChord(row.shortcut)) {
                 problems << QStringLiteral("Global shortcut %1 must include ⌘, ⌃ or ⌥ "
                                            "and a supported key.").arg(label);
             }
@@ -1591,7 +1594,8 @@ void PreferencesWindow::loadConfig()
         HotkeyRow &row = m_hotkeyRows[i];
         QJsonObject section = hotkeys.value(row.section).toObject();
         QString shortcut = section.value(row.actionKey).toString();
-        if (shortcut.isEmpty())
+        if (shortcut.isEmpty() ||
+            (row.section == QLatin1String("global") && shortcuts::isAppSettingsChord(shortcut)))
             shortcut = defaultShortcutFor(row.section, row.actionKey);
         if (row.shortcut != shortcut) {
             row.shortcut = shortcut;
