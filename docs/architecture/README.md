@@ -23,6 +23,7 @@ crates/storage  snapforge-storage config, history, clipboard
 | [overview.md](overview.md) | Layers, threading, data-flow diagram |
 | [modules.md](modules.md) | Every crate: purpose and key items |
 | [overlay-and-drawing.md](overlay-and-drawing.md) | Reasons behind the overlay window and drawing code |
+| [windows-and-logs.md](windows-and-logs.md) | Reasons behind History, Preferences and the log |
 | [platform-macos.md](platform-macos.md) | ScreenCaptureKit, CGEventTap, TCC perms, plist keys |
 | [recording-pipeline.md](recording-pipeline.md) | Recording end-to-end: config → capture → ffmpeg → file |
 | [future-direction.md](future-direction.md) | Boundary rules and what not to do |
