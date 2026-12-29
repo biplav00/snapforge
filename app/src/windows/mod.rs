@@ -83,6 +83,12 @@ pub fn load_settings() -> AppConfig {
     })
 }
 
+pub fn save_changes(before: &AppConfig, after: &AppConfig) {
+    if let Err(error) = preferences::write(&AppConfig::config_path(), before, after) {
+        tracing::warn!("Could not save the settings: {error}");
+    }
+}
+
 pub fn may_quit(cx: &mut App) -> bool {
     let open: Vec<_> = cx.global::<Open>().0.values().flatten().copied().collect();
     let frames = open.iter().filter_map(AnyWindowHandle::downcast::<Frame>);

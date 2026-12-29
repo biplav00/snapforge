@@ -177,12 +177,14 @@ async fn capture_and_show(triggered: Instant, area: Area, cx: &mut AsyncApp) -> 
         for window in &windows {
             let _ = window.update(cx, |_, window, _| window.activate_window());
         }
-        if area == Area::Display
-            && let Some(screen) = windows
-                .last()
-                .and_then(AnyWindowHandle::downcast::<ScreenView>)
+        if let Some(screen) = windows
+            .last()
+            .and_then(AnyWindowHandle::downcast::<ScreenView>)
         {
-            let _ = screen.update(cx, |screen, _, cx| screen.select_all(cx));
+            let _ = screen.update(cx, |screen, _, cx| match area {
+                Area::Display => screen.select_all(cx),
+                Area::Choose | Area::Record => screen.select_last(cx),
+            });
         }
     });
     eprintln!("[timing] windows open: {:.1} ms", ms(triggered));

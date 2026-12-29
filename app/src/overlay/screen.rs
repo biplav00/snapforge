@@ -8,7 +8,7 @@ use gpui::{
     div, fill, outline, point, prelude::*, px, quad, rgba, size, white,
 };
 use gpui_kit::base::input::{InputAccessibility, InputEditorStyle, Textarea, TextareaState};
-use snapforge_core::Rect;
+use snapforge_core::{LastRegion, Rect};
 use snapforge_draw::{Annotation, Shape};
 
 use super::bar::{self, Bar};
@@ -23,6 +23,7 @@ use super::shortcuts::Command;
 use super::timing::{DragTimes, ms};
 use super::tools::{self, Pen, TEXT_SIZE, Tool};
 use crate::look::{Look, MONO};
+use crate::windows::save_changes;
 use crate::{notices, recorder};
 
 const LABEL_OFFSET: Point<Pixels> = point(px(28.), px(-12.));
@@ -509,6 +510,41 @@ impl ScreenView {
         cx.notify();
     }
 
+    pub fn select_last(&self, cx: &mut App) {
+        let config = &self.session.read(cx).config;
+        let Some(last) = config.last_region.filter(|_| config.remember_last_region) else {
+            return;
+        };
+        let last = Bounds::new(
+            point(px(last.x as f32), px(last.y as f32)),
+            size(px(last.w as f32), px(last.h as f32)),
+        );
+        let region = last.intersect(&Bounds::new(Point::default(), self.screen.size));
+        if region.size.width > px(5.) && region.size.height > px(5.) {
+            self.select(region, cx);
+        }
+    }
+
+    fn remember(&self, cx: &App) {
+        let session = self.session.read(cx);
+        let Some(region) = session.selection.as_ref().map(|s| s.region) else {
+            return;
+        };
+        if !session.config.remember_last_region || region.size == self.screen.size {
+            return;
+        }
+        let mut config = session.config.clone();
+        config.last_region = Some(LastRegion {
+            x: region.left().as_f32().round() as i32,
+            y: region.top().as_f32().round() as i32,
+            w: region.size.width.as_f32().round() as u32,
+            h: region.size.height.as_f32().round() as u32,
+        });
+        let before = session.config.clone();
+        cx.background_spawn(async move { save_changes(&before, &config) })
+            .detach();
+    }
+
     fn record(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(display) = window.display(cx) else {
             return;
@@ -550,6 +586,7 @@ impl ScreenView {
             bar: Bounds::new(bar.origin, size(recorder::WIDTH, recorder::TALL)),
         };
         let config = session.config.clone();
+        self.remember(cx);
         self.change(cx, |session, _| {
             session.busy = Some(Goal::Record);
             session.failure = None;
@@ -591,6 +628,7 @@ impl ScreenView {
             })
         });
         let Some(job) = job else { return };
+        self.remember(cx);
         let done = cx.background_spawn(async move { job() });
         cx.spawn_in(window, async move |view, cx| {
             let done = done.await;

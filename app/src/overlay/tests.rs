@@ -469,3 +469,25 @@ fn a_recording_that_cannot_start_says_why(cx: &mut TestAppContext) {
         "the close button is not where it should be"
     );
 }
+
+#[gpui::test]
+fn the_last_area_is_chosen_again(cx: &mut TestAppContext) {
+    let last = |x, y, w, h| AppConfig {
+        remember_last_region: true,
+        last_region: Some(snapforge_core::LastRegion { x, y, w, h }),
+        ..AppConfig::default()
+    };
+    let mut choose = |config| {
+        let mut test = open_for(Area::Choose, config, cx);
+        test.view.update(test.cx, |view, cx| view.select_last(cx));
+        test.region()
+    };
+    let chosen = Bounds::from_corners(at(700., 10.), at(800., 60.));
+    assert_eq!(choose(last(700, 10, 300, 50)), Some(chosen));
+    assert_eq!(choose(last(900, 10, 300, 50)), None, "it is off the screen");
+    let off = AppConfig {
+        remember_last_region: false,
+        ..last(10, 10, 300, 50)
+    };
+    assert_eq!(choose(off), None);
+}

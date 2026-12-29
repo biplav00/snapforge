@@ -5,6 +5,8 @@ mod save;
 #[cfg(test)]
 mod tests;
 
+pub use save::write;
+
 use std::path::{Path, PathBuf};
 
 use gpui::{

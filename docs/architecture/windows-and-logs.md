@@ -21,7 +21,7 @@ Rust code has no comments, so the reasons behind the odd parts are here.
 
 - Save reads the file again and writes only what was changed here, so other keys and newer values survive.
 - Shortcuts are checked for clashes across all groups, because an "Anywhere" shortcut also works while drawing.
-- Saved but without effect until their features exist: Remember last region.
+- Remember last region saves the area when a capture or recording goes ahead, not while it is being chosen. A whole screen isn’t remembered. The area is counted from the corner of its screen and is chosen again on the screen with the mouse.
 
 ## Log (`app/src/logs.rs`)
 
