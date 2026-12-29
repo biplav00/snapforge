@@ -1,11 +1,3 @@
-//! Non-macOS capture backend built on `xcap`.
-//!
-//! NOTE (units): `xcap::Monitor` reports `x/y/width/height` in the platform's
-//! native desktop units (physical pixels on X11/Windows), while
-//! `capture_image` returns physical pixels. `display_at_point` therefore
-//! expects a point in the same desktop units; a HiDPI Qt caller passing
-//! logical coordinates must scale by the monitor's `scale_factor` first.
-
 use image::RgbaImage;
 use snapforge_domain::Rect;
 
@@ -17,8 +9,6 @@ pub fn display_count() -> usize {
         .unwrap_or(0)
 }
 
-/// Map a point to a monitor index using each monitor's bounding rect.
-/// Returns `None` if no monitor contains the point (C contract: -1).
 pub fn display_at_point(x: i32, y: i32) -> Option<usize> {
     let monitors = xcap::Monitor::all().ok()?;
     let (px, py) = (i64::from(x), i64::from(y));

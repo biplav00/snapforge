@@ -1,24 +1,12 @@
-//! Real-display screenshot round-trips through the `take_screenshot` use case.
-//!
-//! Ported from the deleted `snapforge-core` facade (which had its own
-//! `screenshot_fullscreen` / `screenshot_region` orchestrators) onto the
-//! single use-case entry point. Display-gated: skipped on headless runners
-//! unless `SNAPFORGE_REQUIRE_DISPLAY=1`.
-
 use snapforge_core::screenshot::{take_screenshot, ScreenshotRequest};
 use snapforge_core::{CaptureFormat, Rect};
 use std::path::PathBuf;
 
-/// True when the developer / CI runner has asserted "I have a real display
-/// attached and capture is expected to succeed". Set on workstations and on
-/// any CI matrix entry with a graphics session; unset on headless runners.
 fn require_display() -> bool {
     std::env::var("SNAPFORGE_REQUIRE_DISPLAY")
         .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
-/// Either unwrap (display required) or return None (headless). A regression on
-/// a runner that DOES have a display fails CI rather than silently skipping.
 fn assert_or_skip<T>(name: &str, result: Result<T, impl std::fmt::Debug>) -> Option<T> {
     match result {
         Ok(v) => Some(v),

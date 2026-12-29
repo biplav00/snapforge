@@ -15,24 +15,11 @@ const STATE_RUNNING: u8 = 0;
 const STATE_PAUSED: u8 = 1;
 const STATE_STOPPED: u8 = 2;
 
-/// How long the worker waits for ffmpeg to exit after stdin is closed on a
-/// normal stop (it still has to flush the encoder and finish the container).
 const FFMPEG_EXIT_DEADLINE: Duration = Duration::from_secs(20);
-/// How long the worker waits for ffmpeg to exit after a frame write failed
-/// (ffmpeg has usually already died — this just collects its exit status).
 const FFMPEG_WRITE_ERROR_EXIT_DEADLINE: Duration = Duration::from_secs(5);
-/// `stop()` waits this long for the worker before killing ffmpeg. Longer than
-/// `FFMPEG_EXIT_DEADLINE` so the worker's own deadline normally fires first;
-/// this one covers a worker stuck in `write_all` on a hung ffmpeg.
 const STOP_DEADLINE: Duration = Duration::from_secs(25);
-/// After killing ffmpeg, how long `stop()` waits for the worker to notice
-/// before giving up on it (the thread is then detached, not joined).
 const STOP_KILL_GRACE: Duration = Duration::from_secs(5);
-/// A continuous run of failed frame captures lasting this long ends the
-/// recording with `CaptureFailed` instead of silently freezing the video.
 const CAPTURE_FAILURE_LIMIT: Duration = Duration::from_secs(3);
-/// How long the macOS worker waits for the SCStream's first frame before
-/// starting the file with a black frame.
 #[cfg(target_os = "macos")]
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -63,19 +50,10 @@ pub struct RecordingHandle {
     stop_flag: Arc<AtomicBool>,
     state: Arc<AtomicU8>,
     thread: Option<JoinHandle<Result<(), RecordError>>>,
-    /// Shared with the worker so `stop()` can kill a hung ffmpeg. `Child::kill`
-    /// is a no-op once the worker has reaped the process, so this can never
-    /// signal a recycled PID.
     child: Option<Arc<Mutex<Child>>>,
 }
 
 impl RecordingHandle {
-    /// Stop the recording and wait for ffmpeg to finalize the file. Returns
-    /// the worker's terminal error if it had already failed (capture failure,
-    /// ffmpeg exit, write error) — the error is preserved until this call.
-    ///
-    /// Bounded: if the worker hasn't finished after `STOP_DEADLINE`, ffmpeg is
-    /// killed and an error is returned.
     pub fn stop(mut self) -> Result<(), RecordError> {
         self.shutdown()
     }
@@ -102,9 +80,6 @@ impl RecordingHandle {
                     killed_at = Some(Instant::now());
                 }
                 Some(t) if t.elapsed() >= STOP_KILL_GRACE => {
-                    // Worker is stuck somewhere killing ffmpeg can't unblock
-                    // (e.g. inside the capture API). Detach it rather than
-                    // hang the caller forever.
                     tracing::error!("[record] worker still stuck after killing ffmpeg; detaching");
                     return Err(RecordError::WriteFailed(
                         "recording did not stop in time; ffmpeg was killed".into(),
@@ -131,23 +106,15 @@ impl RecordingHandle {
         self.state.load(Ordering::SeqCst) == STATE_RUNNING
     }
 
-    /// True while the worker is RUNNING or PAUSED; false once it has exited
-    /// (normally or after an error). When this turns false on its own the
-    /// recording has failed — call `stop()` to collect the error.
     pub fn is_alive(&self) -> bool {
         self.state.load(Ordering::SeqCst) != STATE_STOPPED
             && self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
-    /// RUNNING -> PAUSED. Returns true if the recording is now paused
-    /// (including when it already was), false if it has stopped — a stopped
-    /// state is never overwritten.
     pub fn pause(&self) -> bool {
         transition(&self.state, STATE_RUNNING, STATE_PAUSED)
     }
 
-    /// PAUSED -> RUNNING. Returns true if the recording is now running
-    /// (including when it already was), false if it has stopped.
     pub fn resume(&self) -> bool {
         transition(&self.state, STATE_PAUSED, STATE_RUNNING)
     }
@@ -158,8 +125,6 @@ impl RecordingHandle {
     }
 }
 
-/// Atomically move `state` from `from` to `to`. Succeeds (true) if the state
-/// is `to` afterwards; never touches a STOPPED state.
 fn transition(state: &AtomicU8, from: u8, to: u8) -> bool {
     match state.compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst) {
         Ok(_) => true,
@@ -169,13 +134,10 @@ fn transition(state: &AtomicU8, from: u8, to: u8) -> bool {
 
 impl Drop for RecordingHandle {
     fn drop(&mut self) {
-        // Ensure recording stops and ffmpeg process is reaped even if stop() wasn't called
         let _ = self.shutdown();
     }
 }
 
-/// GIF frame delays are whole centiseconds and players slow down anything under
-/// 2 cs, so 50 fps is the fastest rate that plays back at the right speed.
 fn clamp_fps(fps: u32, format: &RecordingFormat) -> u32 {
     let max = match format {
         RecordingFormat::Gif => 50,
@@ -185,33 +147,21 @@ fn clamp_fps(fps: u32, format: &RecordingFormat) -> u32 {
 }
 
 pub fn start_recording(mut config: RecordConfig) -> Result<RecordingHandle, RecordError> {
-    // Guard fps before it reaches `Duration::from_secs_f64(1.0 / fps)`: fps == 0
-    // yields 1.0/0.0 = inf, which panics that constructor (and would cross the
-    // panic back over the FFI boundary). Clamp to a sane range for corrupted
-    // configs or bad FFI callers.
     config.fps = clamp_fps(config.fps, &config.format);
 
-    // Find + validate the FFmpeg binary (bundled or system). Cached after the
-    // first success so the `which`/`-version` subprocesses don't run on the
-    // caller's (Qt main) thread for every recording.
     let ffmpeg_path = resolve_ffmpeg(config.ffmpeg_path.as_ref())?;
 
-    // For macOS, use the fast BGRA path and downscale large captures for performance.
     #[cfg(target_os = "macos")]
     {
         start_recording_macos_bgra(config, ffmpeg_path)
     }
 
-    // Non-macOS: RGBA path via xcap (unchanged legacy flow).
     #[cfg(not(target_os = "macos"))]
     {
         start_recording_rgba(config, ffmpeg_path)
     }
 }
 
-/// `find_ffmpeg` + `validate_ffmpeg`, memoized per provided path. Only
-/// successes are cached; a cached path that has since disappeared is
-/// re-resolved.
 fn resolve_ffmpeg(provided: Option<&PathBuf>) -> Result<PathBuf, RecordError> {
     type Cache = Option<(Option<PathBuf>, PathBuf)>;
     static CACHE: Mutex<Cache> = Mutex::new(None);
@@ -227,7 +177,6 @@ fn resolve_ffmpeg(provided: Option<&PathBuf>) -> Result<PathBuf, RecordError> {
     Ok(path)
 }
 
-/// Run `<ffmpeg_path> -version` and confirm the output identifies as ffmpeg.
 fn validate_ffmpeg(ffmpeg_path: &Path) -> Result<(), RecordError> {
     let output = Command::new(ffmpeg_path)
         .arg("-version")
@@ -251,19 +200,13 @@ fn validate_ffmpeg(ffmpeg_path: &Path) -> Result<(), RecordError> {
     }
 }
 
-/// Ensure a spawned ffmpeg child is terminated and reaped before we return
-/// an error from the caller — otherwise we leave a zombie + open pipes.
 fn kill_and_reap(mut child: Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
 
-/// Make writes to ffmpeg's stdin fail with `EPIPE` instead of raising
-/// SIGPIPE once ffmpeg has exited. This code ships as a staticlib inside the
-/// Qt app, where (unlike a Rust binary) SIGPIPE is NOT ignored — without this
-/// a write after ffmpeg dies (disk full, encoder error) kills the whole app.
 #[cfg(target_os = "macos")]
-const F_SETNOSIGPIPE: libc::c_int = 73; // <sys/fcntl.h>; not exported by libc 0.2
+const F_SETNOSIGPIPE: libc::c_int = 73;
 #[cfg(all(target_os = "macos", test))]
 const F_GETNOSIGPIPE: libc::c_int = 74;
 
@@ -279,25 +222,13 @@ fn disable_sigpipe(stdin: &ChildStdin) -> std::io::Result<()> {
     }
 }
 
-/// No per-fd SIGPIPE opt-out off macOS; the non-macOS path is only used by
-/// Rust binaries/tests, where std already ignores SIGPIPE.
 #[cfg(not(target_os = "macos"))]
 fn disable_sigpipe(_stdin: &ChildStdin) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Maximum bytes of ffmpeg stderr retained for error diagnostics.
 const STDERR_RETAIN_BYTES: usize = 4096;
 
-/// Continuously drain ffmpeg's stderr on a background thread.
-///
-/// stderr must be drained *while ffmpeg runs*: if the 64KB pipe buffer fills,
-/// ffmpeg blocks writing to it, stops reading stdin, and the capture thread
-/// deadlocks in write_all — stop()/Drop then hang forever in join(). Only the
-/// tail of the output is retained (capped) so a chatty ffmpeg can't grow
-/// memory unbounded; the buffer is used for the error message on failure.
-/// The returned thread must be joined after ffmpeg exits (before reading the
-/// buffer) so its final error lines aren't lost.
 fn spawn_stderr_drain(
     stderr: Option<std::process::ChildStderr>,
 ) -> (Arc<Mutex<String>>, Option<JoinHandle<()>>) {
@@ -315,7 +246,6 @@ fn spawn_stderr_drain(
                     let mut guard = lock(&buf_clone);
                     guard.push_str(&String::from_utf8_lossy(&chunk[..n]));
                     if guard.len() > STDERR_RETAIN_BYTES * 2 {
-                        // Keep only the tail, respecting char boundaries.
                         let mut cut = guard.len() - STDERR_RETAIN_BYTES;
                         while !guard.is_char_boundary(cut) {
                             cut -= 1;
@@ -329,13 +259,11 @@ fn spawn_stderr_drain(
     (buf, Some(thread))
 }
 
-/// Build the error for a non-success ffmpeg exit using the drained stderr tail.
 fn ffmpeg_exit_error(status: ExitStatus, stderr_buf: &Mutex<String>) -> RecordError {
     let buf = lock(stderr_buf).clone();
     if buf.is_empty() {
         RecordError::WriteFailed(format!("ffmpeg exited with code: {:?}", status.code()))
     } else {
-        // Truncate to last 500 chars for readability (char-boundary safe).
         let mut cut = buf.len().saturating_sub(500);
         while !buf.is_char_boundary(cut) {
             cut -= 1;
@@ -348,9 +276,6 @@ fn ffmpeg_exit_error(status: ExitStatus, stderr_buf: &Mutex<String>) -> RecordEr
     }
 }
 
-/// Poll the child for exit for up to `deadline`, then kill it. The lock is
-/// only held for each non-blocking `try_wait`, so `stop()` can still kill
-/// the child concurrently.
 fn wait_with_deadline(child: &Mutex<Child>, deadline: Duration) -> Result<ExitStatus, RecordError> {
     let started = Instant::now();
     loop {
@@ -374,8 +299,6 @@ fn wait_with_deadline(child: &Mutex<Child>, deadline: Duration) -> Result<ExitSt
     }
 }
 
-/// A running ffmpeg child plus its stderr drain. Dropping it kills and reaps
-/// ffmpeg if it's still running, so no exit path can leave a zombie.
 struct FfmpegProcess {
     child: Arc<Mutex<Child>>,
     stderr_buf: Arc<Mutex<String>>,
@@ -383,8 +306,6 @@ struct FfmpegProcess {
 }
 
 impl FfmpegProcess {
-    /// Spawn ffmpeg and return it together with a buffered writer over its
-    /// stdin (SIGPIPE disabled). Any failure after the spawn reaps the child.
     fn launch(
         ffmpeg_path: &Path,
         config: &RecordConfig,
@@ -405,7 +326,6 @@ impl FfmpegProcess {
                 "could not configure ffmpeg stdin pipe: {e}"
             )));
         }
-        // Drain stderr from the start so ffmpeg can never block on a full pipe.
         let (stderr_buf, stderr_thread) = spawn_stderr_drain(child.stderr.take());
         Ok((
             Self {
@@ -423,7 +343,6 @@ impl FfmpegProcess {
         }
     }
 
-    /// stdin already closed: wait for ffmpeg to finish the file.
     fn finish(mut self) -> Result<(), RecordError> {
         let status = wait_with_deadline(&self.child, FFMPEG_EXIT_DEADLINE);
         self.join_stderr();
@@ -435,9 +354,6 @@ impl FfmpegProcess {
         }
     }
 
-    /// stdin already closed after a failed write: collect ffmpeg's exit
-    /// status + stderr so the user sees *why* (e.g. "No space left on
-    /// device") rather than just "broken pipe".
     fn write_error(mut self, e: &std::io::Error) -> RecordError {
         let status = wait_with_deadline(&self.child, FFMPEG_WRITE_ERROR_EXIT_DEADLINE);
         self.join_stderr();
@@ -464,21 +380,13 @@ impl Drop for FfmpegProcess {
     }
 }
 
-/// Why the capture loop ended early.
 enum LoopError {
-    /// Writing to ffmpeg's stdin failed (ffmpeg died, disk full, ...).
     Write(std::io::Error),
-    /// Screen capture kept failing. ffmpeg is still finalized gracefully so
-    /// the frames recorded so far are kept, but the error is returned.
     Capture(RecordError),
-    /// Setup failure inside the worker; ffmpeg is killed.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    // constructed by the macOS loop only
     Fatal(RecordError),
 }
 
-/// Close stdin and turn the loop outcome + ffmpeg's exit into the worker's
-/// result. Every exit path goes through here, so ffmpeg is always reaped.
 fn finalize(
     writer: BufWriter<ChildStdin>,
     process: FfmpegProcess,
@@ -488,8 +396,6 @@ fn finalize(
         Ok(()) => None,
         Err(LoopError::Capture(e)) => Some(e),
         Err(LoopError::Write(e)) => {
-            // Discard the buffer without flushing (the pipe is dead) and
-            // close stdin before waiting on ffmpeg.
             drop(writer.into_parts());
             return Err(process.write_error(&e));
         }
@@ -499,8 +405,6 @@ fn finalize(
             return Err(e);
         }
     };
-    // Flush explicitly: BufWriter::drop swallows flush errors, which would
-    // silently drop the buffered tail of the recording.
     let encoded = match writer.into_inner() {
         Ok(stdin) => {
             drop(stdin);
@@ -518,7 +422,6 @@ fn finalize(
     }
 }
 
-/// Write `frame` `count` times.
 fn write_repeated<W: Write>(w: &mut W, frame: &[u8], count: u64) -> std::io::Result<()> {
     for _ in 0..count {
         w.write_all(frame)?;
@@ -526,28 +429,20 @@ fn write_repeated<W: Write>(w: &mut W, frame: &[u8], count: u64) -> std::io::Res
     Ok(())
 }
 
-/// Number of output slots due at `effective_elapsed` (paused time excluded)
-/// given `frame_count` frames written so far *including* the one about to be
-/// written. Always at least 1; more than 1 means the loop stalled and the
-/// gap must be filled to keep a constant frame rate.
 fn frames_due(effective_elapsed: Duration, frame_interval: Duration, frame_count: u64) -> u64 {
     let elapsed_frames = (effective_elapsed.as_secs_f64() / frame_interval.as_secs_f64()) as u64;
     elapsed_frames.saturating_sub(frame_count - 1).max(1)
 }
 
-/// Constant-frame-rate clock that freezes while paused, so pausing leaves no
-/// gap (and no duplicated frames) in the output.
 struct FrameClock {
     start: Instant,
     interval: Duration,
-    /// Frames written so far.
     frame_count: u64,
     paused_accum: Duration,
     paused_since: Option<Instant>,
 }
 
 impl FrameClock {
-    /// Starts after the initial frame has been written.
     fn new(interval: Duration) -> Self {
         Self {
             start: Instant::now(),
@@ -564,7 +459,6 @@ impl FrameClock {
         }
     }
 
-    /// Returns true if the clock was paused and has just been resumed.
     fn resume(&mut self) -> bool {
         match self.paused_since.take() {
             Some(p0) => {
@@ -575,8 +469,6 @@ impl FrameClock {
         }
     }
 
-    /// Sleep until the next slot, then return how many frames are due (the
-    /// first `n - 1` are catch-up copies of the previous frame).
     fn wait_next(&mut self) -> u64 {
         let target = self.start + self.paused_accum + self.interval * (self.frame_count + 1) as u32;
         let now = Instant::now();
@@ -596,8 +488,6 @@ impl FrameClock {
     }
 }
 
-/// Tracks a run of consecutive capture failures: logs (rate-limited) and
-/// reports a terminal error once the run exceeds `CAPTURE_FAILURE_LIMIT`.
 #[derive(Default)]
 struct CaptureFailures {
     first: Option<Instant>,
@@ -606,7 +496,6 @@ struct CaptureFailures {
 
 impl CaptureFailures {
     fn record_failure(&mut self, now: Instant, err: &capture::CaptureError) -> Option<RecordError> {
-        // The display is gone (disconnected): no point waiting it out.
         if matches!(err, capture::CaptureError::NoDisplay(_)) {
             tracing::error!("[record] recording display disconnected: {err}");
             return Some(RecordError::CaptureFailed(format!(
@@ -615,7 +504,6 @@ impl CaptureFailures {
         }
         let first = *self.first.get_or_insert(now);
         self.count += 1;
-        // Log the 1st, 2nd, 4th, 8th, ... failure of a run.
         if self.count.is_power_of_two() {
             tracing::warn!(
                 "[record] frame capture failed ({} in a row): {err}",
@@ -647,7 +535,6 @@ impl CaptureFailures {
     }
 }
 
-/// `width * height * 4` without overflow.
 fn frame_byte_len(width: u32, height: u32) -> Result<usize, RecordError> {
     (width as usize)
         .checked_mul(height as usize)
@@ -658,10 +545,7 @@ fn frame_byte_len(width: u32, height: u32) -> Result<usize, RecordError> {
         })
 }
 
-/// Clip `region` (native display pixels) to the display, then scale it into
-/// the downscaled output frame and round to even (libx264/yuv420p needs even
-/// dimensions). Errors if nothing usable remains.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the macOS capture loop only
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[allow(clippy::cast_possible_wrap)]
 fn scale_region_to_output(
     region: &snapforge_domain::Rect,
@@ -707,7 +591,6 @@ fn start_recording_rgba(
     config: RecordConfig,
     ffmpeg_path: std::path::PathBuf,
 ) -> Result<RecordingHandle, RecordError> {
-    // Capture one test frame to get dimensions
     let raw_test_frame = if let Some(region) = &config.region {
         capture::capture_region(config.display, *region)
             .map_err(|e| RecordError::CaptureFailed(e.to_string()))?
@@ -716,7 +599,6 @@ fn start_recording_rgba(
             .map_err(|e| RecordError::CaptureFailed(e.to_string()))?
     };
 
-    // libx264 with yuv420p requires even dimensions — crop to nearest even size if needed
     let width = raw_test_frame.width() & !1;
     let height = raw_test_frame.height() & !1;
     frame_byte_len(width, height)?;
@@ -726,7 +608,6 @@ fn start_recording_rgba(
         raw_test_frame
     };
 
-    // 256KB buffer — better for pipe throughput than full-frame buffer
     let (process, mut writer) = FfmpegProcess::launch(
         &ffmpeg_path,
         &config,
@@ -747,7 +628,6 @@ fn start_recording_rgba(
 
     let thread = std::thread::spawn(move || -> Result<(), RecordError> {
         let outcome = (|| -> Result<(), LoopError> {
-            // Cache the last successfully captured frame so we can duplicate it
             let mut last_frame: image::RgbaImage = test_frame;
             writer
                 .write_all(last_frame.as_raw())
@@ -761,7 +641,6 @@ fn start_recording_rgba(
                     break;
                 }
 
-                // Pause: freeze the frame clock, skip capture & write entirely.
                 if state_clone.load(Ordering::SeqCst) == STATE_PAUSED {
                     clock.pause_tick();
                     std::thread::sleep(Duration::from_millis(20));
@@ -772,8 +651,6 @@ fn start_recording_rgba(
                 }
 
                 let due = clock.wait_next();
-                // Catch-up after a stall: repeat the PREVIOUS frame for the
-                // missed slots, then write the fresh capture in its own slot.
                 write_repeated(&mut writer, last_frame.as_raw(), due - 1)
                     .map_err(LoopError::Write)?;
 
@@ -788,11 +665,6 @@ fn start_recording_rgba(
                         if img.width() == width && img.height() == height {
                             last_frame = img;
                         } else {
-                            // Display changed size mid-recording: ffmpeg reads
-                            // fixed width*height*4 rawvideo frames, so copy the
-                            // incoming frame into the fixed-size buffer (crop if
-                            // larger, zero-pad if smaller). A short frame would
-                            // permanently desync the raw stream.
                             copy_rgba_padded(&img, &mut last_frame);
                         }
                     }
@@ -803,8 +675,6 @@ fn start_recording_rgba(
                     }
                 }
 
-                // Any write error is fatal: a partial frame permanently
-                // desyncs the raw stream.
                 writer
                     .write_all(last_frame.as_raw())
                     .map_err(LoopError::Write)?;
@@ -826,10 +696,6 @@ fn start_recording_rgba(
     })
 }
 
-/// Copy `src` into the fixed-size `dst` frame: the overlapping window is
-/// copied, any uncovered area is zeroed. Keeps every frame piped to ffmpeg at
-/// exactly `dst_w * dst_h * 4` bytes even if the display changes size
-/// mid-recording (mirrors the macOS `crop_bgra_to_region_into` behavior).
 #[cfg(not(target_os = "macos"))]
 fn copy_rgba_padded(src: &image::RgbaImage, dst: &mut image::RgbaImage) {
     let (dst_w, dst_h) = (dst.width() as usize, dst.height() as usize);
@@ -848,8 +714,6 @@ fn copy_rgba_padded(src: &image::RgbaImage, dst: &mut image::RgbaImage) {
     }
 }
 
-/// macOS fast path: capture directly in BGRA and pipe to FFmpeg without
-/// per-pixel channel swapping. Downscales large captures to keep up with fps.
 #[cfg(target_os = "macos")]
 fn start_recording_macos_bgra(
     config: RecordConfig,
@@ -858,23 +722,12 @@ fn start_recording_macos_bgra(
     let capture_err =
         |e: snapforge_capture::capture::CaptureError| RecordError::CaptureFailed(e.to_string());
 
-    // Cap output at ~1080p for recording to keep per-frame cost reasonable.
-    // For screenshots we always use native resolution; this cap is recording-only.
     let max_dimension = Some(1920u32);
 
-    // Compute output dimensions up front WITHOUT touching SCK on the main
-    // thread — RecordingSource::start creates SCContentFilter / SCStream,
-    // which is exactly what we want to keep off main.
-    // Reading the display's pixel size via CGDisplayCopyDisplayMode is safe.
     let (full_width, full_height) =
         capture::macos::compute_recording_output_size(config.display, max_dimension)
             .map_err(capture_err)?;
 
-    // Scale factor from native pixel coords → downscaled output coords.
-    // The region from the frontend is in native pixels; we need to scale it.
-    // Use the TARGET display's pixel size — the primary display's dimensions
-    // would produce wrong scale factors (and wrong region crops) whenever
-    // config.display is a secondary display.
     let (native_w_px, native_h_px) =
         capture::macos::display_pixel_size_for_index(config.display).map_err(capture_err)?;
     let native = (
@@ -900,10 +753,6 @@ fn start_recording_macos_bgra(
     };
     let frame_bytes = frame_byte_len(width, height)?;
 
-    // Clicks come in GLOBAL desktop points (CGEventGetLocation); convert to
-    // scaled-frame pixels of the TARGET display: translate by the display's
-    // origin, then scale by its point→pixel factor and the downscale ratio.
-    // Queried before ffmpeg is spawned so a failure here can't leak a child.
     let native_scale =
         capture::macos::display_scale_factor_for(config.display).map_err(capture_err)?;
     let (display_origin_x, display_origin_y) =
@@ -911,10 +760,7 @@ fn start_recording_macos_bgra(
     let point_to_scaled_pixel_x = native_scale * sx;
     let point_to_scaled_pixel_y = native_scale * sy;
 
-    // Use a buffer roughly the size of one frame so each frame typically
-    // flushes once (the previous 256 KiB caused 30+ flushes per 1080p
-    // frame, which was strictly slower than no buffering).
-    let buf_capacity = frame_bytes.clamp(1 << 20, 8 << 20); // 1–8 MiB
+    let buf_capacity = frame_bytes.clamp(1 << 20, 8 << 20);
     let (process, mut writer) = FfmpegProcess::launch(
         &ffmpeg_path,
         &config,
@@ -933,23 +779,14 @@ fn start_recording_macos_bgra(
     let display = config.display;
     let fps = config.fps;
 
-    // Click tracking — only when the "show clicks" pref is on. When off, the
-    // tap is never started and `click_snapshot` stays empty, so the hot-path
-    // below writes captured frames straight through with no overlay.
     let click_tracker = config.show_clicks.then(ClickTracker::new);
     let click_tap_handle = click_tracker
         .as_ref()
         .and_then(ClickTracker::start_macos_tap);
 
     let thread = std::thread::spawn(move || -> Result<(), RecordError> {
-        // Keep the click event tap alive for the whole recording. Bound to the
-        // thread's stack (not left at function scope, where it dropped — and so
-        // disabled the CGEventTap — microseconds after start), so it keeps
-        // feeding click_tracker until the capture loop exits.
         let _click_tap_handle = click_tap_handle;
         let outcome = (|| -> Result<(), LoopError> {
-            // SCStream (frames pushed by SCK, newest kept in a slot) with an
-            // automatic fallback to one SCScreenshotManager shot per frame.
             let mut source = capture::RecordingSource::start(display, max_dimension, fps)
                 .map_err(|e| LoopError::Fatal(RecordError::CaptureFailed(e.to_string())))?;
             tracing::info!(
@@ -961,21 +798,12 @@ fn start_recording_macos_bgra(
                 }
             );
 
-            // Two scratch buffers reused across the entire recording: one holds the
-            // most recent captured (and cropped) frame, the other is the per-output
-            // "composed" frame with clicks drawn over it. Pre-allocating eliminates
-            // ~240 MB/s of allocator traffic at 1080p30.
             let mut captured: Vec<u8> = vec![0u8; frame_bytes];
             let mut composed: Vec<u8> = vec![0u8; frame_bytes];
-            // Which buffer holds the last frame written to ffmpeg (repeated
-            // for catch-up slots without re-composing the click overlay).
             let mut prev_is_composed = false;
-            // Reused click snapshot — refreshed once per captured frame.
             let mut click_snapshot: Vec<snapforge_capture::clicks::ClickEvent> =
                 Vec::with_capacity(32);
 
-            // Capture the initial frame (the stream waits briefly for SCK's
-            // first delivery).
             let first = source.first_frame(FIRST_FRAME_TIMEOUT, |f| {
                 crop_bgra_to_region_into(
                     &f.bytes,
@@ -995,8 +823,6 @@ fn start_recording_macos_bgra(
                     );
                 }
                 Err(e) => {
-                    // The zeroed scratch buffer is written instead — the
-                    // recording starts with a black frame, so leave a trace.
                     tracing::warn!(
                         "[record] initial frame capture failed ({e}); recording starts with a black frame"
                     );
@@ -1012,7 +838,6 @@ fn start_recording_macos_bgra(
                     break;
                 }
 
-                // Pause: freeze the frame clock, skip capture & write entirely.
                 if state_clone.load(Ordering::SeqCst) == STATE_PAUSED {
                     clock.pause_tick();
                     std::thread::sleep(Duration::from_millis(20));
@@ -1023,8 +848,6 @@ fn start_recording_macos_bgra(
                 }
 
                 let due = clock.wait_next();
-                // Catch-up after a stall: repeat the PREVIOUS output frame
-                // for the missed slots so new content isn't shown early.
                 let prev: &[u8] = if prev_is_composed {
                     &composed
                 } else {
@@ -1032,8 +855,6 @@ fn start_recording_macos_bgra(
                 };
                 write_repeated(&mut writer, prev, due - 1).map_err(LoopError::Write)?;
 
-                // A stream with no new frame (screen idle) is a success: the
-                // previous capture is still the current screen content.
                 let frame = source.next_frame(|raw| {
                     crop_bgra_to_region_into(
                         &raw.bytes,
@@ -1048,23 +869,15 @@ fn start_recording_macos_bgra(
                 match frame {
                     Ok(_) => failures.record_success(),
                     Err(e) => {
-                        // Keep the previous capture (the clicks overlay still
-                        // animates over it); give up after a sustained run.
                         if let Some(err) = failures.record_failure(Instant::now(), &e) {
                             return Err(LoopError::Capture(err));
                         }
                     }
                 }
 
-                // Refresh the click snapshot and compose the overlay once per
-                // captured frame. With no tracker (clicks off) the snapshot
-                // stays empty and the overlay is skipped entirely.
                 if let Some(tracker) = click_tracker.as_ref() {
                     tracker.recent_into(CLICK_LIFETIME_MS, &mut click_snapshot);
                 }
-                // Hot-path optimization: when no clicks are active, write the
-                // captured frame directly. With clicks, copy into the scratch
-                // buffer and overlay them in place.
                 prev_is_composed = !click_snapshot.is_empty();
                 let to_write: &[u8] = if prev_is_composed {
                     composed.copy_from_slice(&captured);
@@ -1083,8 +896,6 @@ fn start_recording_macos_bgra(
                 } else {
                     &captured
                 };
-                // Any write error is fatal: a partial frame permanently
-                // desyncs the raw stream.
                 writer.write_all(to_write).map_err(LoopError::Write)?;
                 clock.advance(due);
             }
@@ -1104,9 +915,6 @@ fn start_recording_macos_bgra(
     })
 }
 
-/// Crop a BGRA buffer into the caller's destination buffer (no allocation).
-/// `dst` must already be sized to `dst_w * dst_h * 4`. The destination is
-/// fully overwritten — any pixels not covered by the crop are zeroed.
 #[cfg(target_os = "macos")]
 fn crop_bgra_to_region_into(
     src: &[u8],
@@ -1127,7 +935,6 @@ fn crop_bgra_to_region_into(
         let rh = (r.height as usize).min((src_h as usize).saturating_sub(ry));
         let rw = rw.min(dst_w as usize);
         let rh = rh.min(dst_h as usize);
-        // Don't leak the previous frame into a margin the region doesn't cover.
         if rw < dst_w as usize || rh < dst_h as usize {
             dst.fill(0);
         }
@@ -1138,7 +945,6 @@ fn crop_bgra_to_region_into(
             dst[dst_off..dst_off + rw * 4].copy_from_slice(&src[src_off..src_off + rw * 4]);
         }
     } else if src_w == dst_w && src_h == dst_h {
-        // Common no-region case: a single contiguous copy.
         dst.copy_from_slice(&src[..dst_stride * (dst_h as usize)]);
     } else {
         dst.fill(0);
@@ -1152,14 +958,9 @@ fn crop_bgra_to_region_into(
     }
 }
 
-/// Lifetime in ms of a click marker on the recorded video. Promoted to a
-/// crate-level constant so the recording loop and `draw_clicks_bgra` agree.
 #[cfg(target_os = "macos")]
 const CLICK_LIFETIME_MS: u64 = 700;
 
-/// Draw click markers onto a BGRA buffer (in-place).
-/// Each click produces a soft ripple: a small dot with a tiny white highlight
-/// plus a single thin ring that expands with an ease-out curve and fades.
 #[cfg(target_os = "macos")]
 #[allow(
     clippy::too_many_arguments,
@@ -1184,7 +985,6 @@ fn draw_clicks_bgra(
     const RING_START_RADIUS: f64 = 12.0;
     const RING_END_RADIUS: f64 = 44.0;
     const RING_THICKNESS: f64 = 2.0;
-    // ~60% peak opacity: present in the recording without shouting over it.
     const RING_PEAK_ALPHA: f64 = 153.0;
 
     if clicks.is_empty() {
@@ -1194,7 +994,6 @@ fn draw_clicks_bgra(
     let now = Instant::now();
     let (region_x, region_y) = region.map_or((0, 0), |r| (r.x, r.y));
 
-    // BGRA: red = (60, 60, 255), white = (255, 255, 255)
     let red = (60u8, 60u8, 255u8);
     let white = (255u8, 255u8, 255u8);
 
@@ -1202,13 +1001,9 @@ fn draw_clicks_bgra(
         let age_ms = now.duration_since(click.timestamp).as_millis() as f64;
         let t = (age_ms / CLICK_LIFETIME_MS as f64).clamp(0.0, 1.0);
 
-        // Convert click GLOBAL screen-points to scaled-frame pixels: translate
-        // into the target display's local point space first, then scale.
         let px = (click.x - origin_x) * scale_x - f64::from(region_x);
         let py = (click.y - origin_y) * scale_y - f64::from(region_y);
 
-        // --- Center dot: a small white highlight keeps it legible on light
-        // and busy content, then the whole dot fades out. ---
         let dot_alpha = ((1.0 - t).powf(0.6) * 230.0) as u8;
         if dot_alpha > 0 {
             fill_circle_bgra(buf, width, height, px, py, DOT_RADIUS, red, dot_alpha);
@@ -1224,8 +1019,6 @@ fn draw_clicks_bgra(
             );
         }
 
-        // --- Single ring: ease-out expansion reads as a ripple rather than a
-        // mechanical grow, and fades to nothing over the lifetime. ---
         let eased = 1.0 - (1.0 - t).powi(3);
         let radius = RING_START_RADIUS + eased * (RING_END_RADIUS - RING_START_RADIUS);
         let ring_alpha = ((1.0 - t) * RING_PEAK_ALPHA) as u8;
@@ -1245,28 +1038,17 @@ fn draw_clicks_bgra(
     }
 }
 
-/// Integer u8-domain alpha blend: `(s*a + d*(255-a) + 127) / 255`. Approximated
-/// with `(x + 128 + (x >> 8)) >> 8` so the divide is two shifts and an add,
-/// staying within 1 ULP of the exact result for u16 inputs. Massively faster
-/// than the previous f32 multiply path on the recording hot loop.
-// Forced inline: this is the per-pixel blend on the recording hot loop; the
-// call overhead is measurable, so we deliberately request always-inline.
 #[allow(clippy::inline_always)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // used by the macOS capture loop only
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[inline(always)]
 fn blend_u8(src: u8, dst: u8, alpha: u8) -> u8 {
     let s = u16::from(src);
     let d = u16::from(dst);
     let a = u16::from(alpha);
     let v = s * a + d * (255 - a);
-    // Round-to-nearest divide by 255.
     (((v + 128) + ((v + 128) >> 8)) >> 8) as u8
 }
 
-/// Fill a solid circle in BGRA with alpha blending. Inner loop uses integer
-/// squared-distance against `r_sq_q8` (radius squared in 8.8 fixed-point) so
-/// the per-pixel cost is two integer mults + a compare + (when inside) a
-/// short blend — no f64 in the hot loop.
 #[cfg(target_os = "macos")]
 #[allow(
     clippy::too_many_arguments,
@@ -1299,8 +1081,6 @@ fn fill_circle_bgra(
         return;
     }
 
-    // Center in 8.8 fixed point so subpixel positioning is preserved without
-    // floating-point math in the inner loop.
     let cx_q8 = (cx * 256.0) as i32;
     let cy_q8 = (cy * 256.0) as i32;
     let r_q8 = (radius * 256.0) as i32;
@@ -1329,8 +1109,6 @@ fn fill_circle_bgra(
     }
 }
 
-/// Draw a hollow ring in BGRA with alpha blending. Same fixed-point treatment
-/// as `fill_circle_bgra`.
 #[cfg(target_os = "macos")]
 #[allow(
     clippy::too_many_arguments,
@@ -1395,7 +1173,6 @@ fn draw_ring_bgra(
     }
 }
 
-/// Build ffmpeg's argument list (pure; split out so it can be unit-tested).
 fn ffmpeg_args(
     config: &RecordConfig,
     width: u32,
@@ -1410,9 +1187,6 @@ fn ffmpeg_args(
 
     let mut args: Vec<String> = vec![
         "-y".into(),
-        // Suppress periodic `frame=... fps=...` progress stats and chatty info
-        // output: stderr is drained on a background thread, but keeping it
-        // quiet means the retained tail holds actual errors, not progress spam.
         "-nostats".into(),
         "-loglevel".into(),
         "error".into(),
@@ -1438,11 +1212,6 @@ fn ffmpeg_args(
                 "fast".into(),
                 "-crf".into(),
                 crf.into(),
-                // Convert RGB -> YUV with the BT.709 matrix (ffmpeg's default
-                // is BT.601, which shifts colours) and tag the stream so
-                // players decode it with the same matrix. `setparams` is
-                // needed for primaries/trc to actually land in the stream;
-                // the output flags below alone leave them "unknown".
                 "-vf".into(),
                 "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,\
                  setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
@@ -1457,23 +1226,13 @@ fn ffmpeg_args(
                 "bt709".into(),
                 "-color_range".into(),
                 "tv".into(),
-                // Keyframe every 2s so fragments (below) stay short.
                 "-g".into(),
                 (config.fps * 2).to_string(),
-                // Fragmented MP4: the file is playable up to the last
-                // completed fragment even if ffmpeg or the app is killed
-                // mid-recording (a regular MP4 has no `moov` until the end).
-                // The file still starts with `ftyp` followed by an (empty)
-                // `moov`.
                 "-movflags".into(),
                 "+frag_keyframe+empty_moov+default_base_moof".into(),
             ]);
         }
         RecordingFormat::Gif => {
-            // Streaming per-frame palettes: plain `palettegen` only emits its
-            // palette at EOF, forcing ffmpeg to buffer every frame in memory
-            // for the whole recording (unbounded growth). `stats_mode=single`
-            // + `paletteuse=new=1` generate and apply a palette per frame.
             args.extend([
                 "-vf".into(),
                 "split[s0][s1];[s0]palettegen=stats_mode=single[p];[s1][p]paletteuse=new=1".into(),
@@ -1483,8 +1242,6 @@ fn ffmpeg_args(
         }
     }
 
-    // `--` ends ffmpeg's option parsing so `output_path` cannot be misread as a flag
-    // (e.g. a path beginning with `-`). The output path is user-controlled via config.
     args.push("--".into());
     args.push(config.output_path.to_string_lossy().to_string());
     args
@@ -1506,7 +1263,7 @@ fn spawn_ffmpeg(
         .args(ffmpeg_args(config, width, height, pixel_format))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped()) // Capture stderr for error diagnostics
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| RecordError::FfmpegSpawnFailed(e.to_string()))
 }
@@ -1538,9 +1295,6 @@ mod tests {
         assert!(flag.load(Ordering::SeqCst));
     }
 
-    /// Build a RecordingHandle with no backing thread so the state-machine
-    /// methods (pause/resume/is_running) can be exercised without ffmpeg or a
-    /// display. `thread: None` means stop()/drop() are no-ops.
     fn detached_handle() -> RecordingHandle {
         RecordingHandle {
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -1563,8 +1317,6 @@ mod tests {
 
     #[test]
     fn pause_resume_never_overwrite_stopped() {
-        // The worker marks STOPPED when it exits (e.g. after an error); a
-        // late pause/resume from the UI must not resurrect the state.
         let h = detached_handle();
         h.state.store(STATE_STOPPED, Ordering::SeqCst);
         assert!(!h.pause());
@@ -1595,37 +1347,30 @@ mod tests {
         assert!(h.is_alive());
         assert!(h.pause());
         assert!(h.is_alive(), "paused is still alive");
-        // Worker exits on its own with an error.
         stop_flag.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(5);
         while h.is_alive() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!h.is_alive());
-        // ... and stop() still returns the worker's terminal error.
         assert!(matches!(h.stop(), Err(RecordError::CaptureFailed(_))));
     }
 
     #[test]
     fn frames_due_on_time_is_one() {
         let iv = Duration::from_millis(100);
-        // 2nd frame due at 200ms (clock starts after frame 1 is written).
         assert_eq!(frames_due(Duration::from_millis(200), iv, 2), 1);
-        // Early wakeup still writes exactly one frame.
         assert_eq!(frames_due(Duration::from_millis(50), iv, 2), 1);
     }
 
     #[test]
     fn frames_due_after_stall_counts_missed_slots() {
         let iv = Duration::from_millis(100);
-        // 500ms elapsed but only frame 2 is being written: slots 2..=5 due.
         assert_eq!(frames_due(Duration::from_millis(500), iv, 2), 4);
     }
 
     #[test]
     fn catch_up_repeats_previous_frame_before_new_one() {
-        // Mirrors the loop: (due - 1) copies of the previous frame, then the
-        // freshly captured frame — new content must not appear early.
         let prev = [1u8, 1];
         let new = [2u8, 2];
         let mut out = Vec::new();
@@ -1670,7 +1415,6 @@ mod tests {
         let e = capture::CaptureError::CaptureFailed;
         assert!(f.record_failure(t0, &e).is_none());
         f.record_success();
-        // A new streak starts from this failure, not t0.
         assert!(f.record_failure(t0 + Duration::from_secs(10), &e).is_none());
     }
 
@@ -1703,7 +1447,6 @@ mod tests {
 
     #[test]
     fn region_inside_display_scales_and_rounds_even() {
-        // 4K native -> 1080p output: factor 0.5.
         let r =
             scale_region_to_output(&rect(101, 201, 801, 601), (3840, 2160), (1920, 1080)).unwrap();
         assert_eq!(r, rect(50, 100, 400, 300));
@@ -1711,7 +1454,6 @@ mod tests {
 
     #[test]
     fn region_is_clipped_to_display() {
-        // Extends past the right/bottom edge and starts at a negative origin.
         let r = scale_region_to_output(&rect(-100, -50, 5000, 5000), (1920, 1080), (1920, 1080))
             .unwrap();
         assert_eq!(r, rect(0, 0, 1920, 1080));
@@ -1779,7 +1521,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn ffmpeg_stdin_has_sigpipe_disabled() {
-        // `cat` stands in for ffmpeg: we only need a child with a stdin pipe.
         use std::os::fd::AsRawFd;
         let mut child = Command::new("/bin/cat")
             .stdin(Stdio::piped())
@@ -1796,8 +1537,6 @@ mod tests {
 
     #[test]
     fn write_after_child_exit_reports_ffmpeg_error() {
-        // A child that exits non-zero with a message on stderr: the write
-        // error path must surface that message, not just "broken pipe".
         let mut child = Command::new("/bin/sh")
             .args(["-c", "echo 'No space left on device' >&2; exit 1"])
             .stdin(Stdio::piped())
@@ -1813,7 +1552,6 @@ mod tests {
             stderr_buf,
             stderr_thread,
         };
-        // Write until the pipe breaks (the child never reads).
         let chunk = vec![0u8; 64 * 1024];
         let err = loop {
             if let Err(e) = stdin.write_all(&chunk) {
@@ -1859,8 +1597,6 @@ mod tests {
 
     #[test]
     fn handle_drop_raises_stop_flag() {
-        // Dropping a handle without calling stop() must still signal the
-        // capture thread to exit (prevents a runaway recording on early return).
         let h = detached_handle();
         let flag = h.stop_flag.clone();
         drop(h);
@@ -1869,12 +1605,9 @@ mod tests {
 
     #[test]
     fn validate_ffmpeg_rejects_non_ffmpeg_binary() {
-        // Pointing at a real, runnable binary that isn't ffmpeg must produce a
-        // spawn/identity error — not a false "ok" that later corrupts output.
-        // `/bin/echo -version` prints "-version" and contains no "ffmpeg version".
         let echo = Path::new("/bin/echo");
         if !echo.exists() {
-            return; // unusual platform; skip rather than assert on env
+            return;
         }
         let result = validate_ffmpeg(echo);
         assert!(matches!(result, Err(RecordError::FfmpegSpawnFailed(_))));
@@ -1882,14 +1615,12 @@ mod tests {
 
     #[test]
     fn validate_ffmpeg_unexecutable_path_errors() {
-        // A path that can't be executed must surface FfmpegSpawnFailed.
         let result = validate_ffmpeg(Path::new("/nonexistent/definitely/not/ffmpeg"));
         assert!(matches!(result, Err(RecordError::FfmpegSpawnFailed(_))));
     }
 
     #[test]
     fn test_start_recording_no_ffmpeg() {
-        // If ffmpeg is not present, start_recording should return an error, not panic
         let tmp = tempfile::tempdir().unwrap();
         let config = super::super::RecordConfig {
             display: 0,
@@ -1901,13 +1632,11 @@ mod tests {
             ffmpeg_path: Some(PathBuf::from("/nonexistent/ffmpeg")),
             show_clicks: false,
         };
-        // This may succeed if system ffmpeg exists, or fail — either is fine
         let _ = start_recording(config);
     }
 
     #[test]
     fn test_start_and_stop_recording() {
-        // Only run if ffmpeg is available and display capture works
         if super::super::find_ffmpeg(None).is_err() {
             return;
         }
@@ -1918,14 +1647,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let config = test_config(&tmp.path().join("recording.mp4"));
 
-        // Capture or ffmpeg may fail in CI; only assert when recording starts.
         if let Ok(handle) = start_recording(config) {
             assert!(handle.is_running());
             std::thread::sleep(Duration::from_millis(500));
             match handle.stop() {
                 Ok(()) => {}
-                // SCK context creation needs Screen Recording permission for
-                // the test binary, which CI / plain `cargo test` may lack.
                 Err(RecordError::CaptureFailed(e)) => {
                     eprintln!("skipping: capture unavailable in this environment: {e}");
                 }
@@ -1934,11 +1660,6 @@ mod tests {
         }
     }
 
-    /// End-to-end: record 2 s of display 0 through the real capture path
-    /// (SCStream, or its screenshot fallback) and check the MP4 with
-    /// `ffprobe`. Needs Screen Recording permission for the test binary and
-    /// ffmpeg/ffprobe on PATH, so it's opt-in:
-    /// `cargo test -p snapforge-encode -- --ignored e2e_record_two_seconds --nocapture`
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "needs Screen Recording permission, a display, ffmpeg and ffprobe"]
@@ -1995,25 +1716,20 @@ mod tests {
         assert_eq!(field("color_range"), "tv");
     }
 
-    // --- blend_u8: pure integer alpha-blend correctness ---
-
     #[test]
     fn blend_u8_alpha_zero_keeps_destination() {
-        // alpha = 0 means the source contributes nothing.
         assert_eq!(blend_u8(255, 17, 0), 17);
         assert_eq!(blend_u8(0, 200, 0), 200);
     }
 
     #[test]
     fn blend_u8_alpha_full_takes_source() {
-        // alpha = 255 means the source fully replaces the destination.
         assert_eq!(blend_u8(200, 0, 255), 200);
         assert_eq!(blend_u8(0, 255, 255), 0);
     }
 
     #[test]
     fn blend_u8_half_alpha_is_midpoint_within_one_ulp() {
-        // alpha = 128 (~0.5): result should sit within 1 of the exact average.
         let out = blend_u8(255, 0, 128);
         assert!(
             (127..=128).contains(&out),
@@ -2024,8 +1740,6 @@ mod tests {
 
     #[test]
     fn blend_u8_never_drifts_more_than_one_from_exact() {
-        // Exhaustively confirm the shift-based approximation stays within 1 ULP
-        // of the exact round-to-nearest divide for every input combination.
         for src in 0u16..=255 {
             for dst in 0u16..=255 {
                 for alpha in 0u16..=255 {
@@ -2040,8 +1754,6 @@ mod tests {
             }
         }
     }
-
-    // --- crop_bgra_to_region_into: stride / resize / zero / huge handling ---
 
     #[cfg(target_os = "macos")]
     fn solid_bgra(w: u32, h: u32, byte: u8) -> Vec<u8> {
@@ -2060,12 +1772,9 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn crop_no_region_source_larger_than_dst_zeroes_uncovered_rows() {
-        // Source resized DOWN mid-session: dst smaller than src. Only the
-        // top-left dst-sized window is copied; the rest stays zero.
         let src = solid_bgra(6, 6, 0xFF);
         let mut dst = vec![0x11u8; 4 * 4 * 4];
         crop_bgra_to_region_into(&src, 6, 6, None, 4, 4, &mut dst);
-        // Every dst pixel should have been overwritten from the (larger) src.
         assert!(
             dst.iter().all(|&b| b == 0xFF),
             "dst not fully filled from src"
@@ -2075,20 +1784,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn crop_no_region_source_smaller_than_dst_pads_with_zero() {
-        // Source resized UP relative to dst: src smaller than dst. Uncovered
-        // dst region must be zeroed, not left as stale bytes.
         let src = solid_bgra(2, 2, 0xFF);
         let mut dst = vec![0x55u8; 4 * 4 * 4];
         crop_bgra_to_region_into(&src, 2, 2, None, 4, 4, &mut dst);
         let dst_stride = 4 * 4;
-        // Top-left 2x2 copied from src.
         for y in 0..2usize {
             for x in 0..2usize {
                 let off = y * dst_stride + x * 4;
                 assert_eq!(&dst[off..off + 4], &[0xFF; 4], "covered pixel wrong");
             }
         }
-        // A pixel outside the covered window must be zero.
         let outside = 3 * dst_stride + 3 * 4;
         assert_eq!(
             &dst[outside..outside + 4],
@@ -2100,14 +1805,12 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn crop_region_copies_offset_window() {
-        // 4x4 source where each pixel's blue byte encodes y*4+x; crop a 2x2
-        // window at (1,1) and verify the right pixels land at dst origin.
         let (sw, sh) = (4u32, 4u32);
         let mut src = vec![0u8; (sw * sh * 4) as usize];
         for y in 0..sh as usize {
             for x in 0..sw as usize {
                 let off = (y * sw as usize + x) * 4;
-                src[off] = (y * 4 + x) as u8; // B channel = positional id
+                src[off] = (y * 4 + x) as u8;
                 src[off + 3] = 255;
             }
         }
@@ -2119,11 +1822,7 @@ mod tests {
         };
         let mut dst = vec![0u8; 2 * 2 * 4];
         crop_bgra_to_region_into(&src, sw, sh, Some(&region), 2, 2, &mut dst);
-        // dst(0,0) == src(1,1) -> id = 1*4+1 = 5
         assert_eq!(dst[0], 5);
-        // dst(1,1) == src(2,2) -> id = 2*4+2 = 10
-        // byte offset of dst pixel (1,1) in a 2-wide RGBA buffer:
-        // (row*width + col)*4 = (1*2 + 1)*4 = 12
         let off = 12;
         assert_eq!(dst[off], 10);
     }
@@ -2131,9 +1830,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn crop_region_partially_outside_source_zeroes_margin() {
-        // Region extends past the source bounds (e.g. display shrank mid
-        // recording). The out-of-bounds margin must be zero, not a panic and
-        // not leaked previous-frame data.
         let src = solid_bgra(4, 4, 0xFF);
         let region = snapforge_domain::Rect {
             x: 2,
@@ -2143,18 +1839,16 @@ mod tests {
         };
         let mut dst = vec![0x33u8; 4 * 4 * 4];
         crop_bgra_to_region_into(&src, 4, 4, Some(&region), 4, 4, &mut dst);
-        // Only the top-left 2x2 of dst is covered by src[2..4, 2..4].
         let dst_stride = 4 * 4;
-        let covered = 0; // dst(0,0)
+        let covered = 0;
         assert_eq!(&dst[covered..covered + 4], &[0xFF; 4]);
-        let margin = 3 * dst_stride + 3 * 4; // dst(3,3) — outside source
+        let margin = 3 * dst_stride + 3 * 4;
         assert_eq!(&dst[margin..margin + 4], &[0u8; 4], "margin not zeroed");
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn crop_region_negative_origin_clamps_to_zero() {
-        // A negative region origin must clamp to 0 rather than wrap or panic.
         let src = solid_bgra(4, 4, 0xFF);
         let region = snapforge_domain::Rect {
             x: -5,
@@ -2163,7 +1857,6 @@ mod tests {
             height: 2,
         };
         let mut dst = vec![0u8; 2 * 2 * 4];
-        // Must not panic; clamped origin (0,0) copies real source bytes.
         crop_bgra_to_region_into(&src, 4, 4, Some(&region), 2, 2, &mut dst);
         assert_eq!(&dst[0..4], &[0xFF; 4]);
     }
@@ -2171,7 +1864,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn crop_region_fully_outside_source_yields_all_zero() {
-        // Region entirely past the source: nothing to copy, all-zero output.
         let src = solid_bgra(4, 4, 0xFF);
         let region = snapforge_domain::Rect {
             x: 10,
@@ -2183,8 +1875,6 @@ mod tests {
         crop_bgra_to_region_into(&src, 4, 4, Some(&region), 4, 4, &mut dst);
         assert!(dst.iter().all(|&b| b == 0), "expected all-zero dst");
     }
-
-    // --- fill_circle_bgra / draw_ring_bgra: bounds & no-op guards ---
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -2198,8 +1888,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn fill_circle_offscreen_center_does_not_panic_or_write() {
-        // Center far off-screen with a small radius: clamped bounds are empty,
-        // so nothing is drawn and indexing must stay in range.
         let mut buf = solid_bgra(8, 8, 0x10);
         let before = buf.clone();
         fill_circle_bgra(&mut buf, 8, 8, 1000.0, 1000.0, 3.0, (255, 0, 0), 200);
@@ -2209,7 +1897,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn fill_circle_center_pixel_is_blended() {
-        // A full-alpha white dot at the center must overwrite the center pixel.
         let mut buf = solid_bgra(8, 8, 0x00);
         fill_circle_bgra(&mut buf, 8, 8, 4.0, 4.0, 2.0, (255, 255, 255), 255);
         let stride = 8 * 4;
@@ -2248,14 +1935,12 @@ mod tests {
         draw_clicks_bgra(&mut buf, 40, 40, &[click], None, 0.0, 0.0, 1.0, 1.0);
 
         let stride = 40 * 4;
-        // Small white highlight at the click point (BGRA, so all channels).
         let center = 20 * stride + 20 * 4;
         assert!(
             buf[center] > 150 && buf[center + 1] > 150 && buf[center + 2] > 150,
             "expected a bright center highlight"
         );
 
-        // The ring starts at a 12px radius and is red-tinted.
         let ring = 20 * stride + 32 * 4;
         assert!(
             buf[ring + 2] > 40,

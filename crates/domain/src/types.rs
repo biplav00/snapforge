@@ -6,11 +6,6 @@ pub struct Rect {
     pub height: u32,
 }
 
-// Serializes as the variant name ("Png"/"Jpg"), which is what the
-// on-disk config and the Qt config bridge persist. The `alias` attributes let
-// deserialization also accept the lowercase spellings the screenshot/record
-// request JSON uses, so a single serde definition covers both wire paths and
-// the two spellings can no longer drift apart.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CaptureFormat {
     #[default]
@@ -30,10 +25,6 @@ impl CaptureFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-// Flat shape matching what the Qt frontend persists (`{x, y, w, h}`). The
-// previous `{display, rect}` shape never matched the frontend, so serde failed
-// on every config save. No Rust code reads these back yet — the frontend owns
-// remember-region — so keep the on-disk shape as the single source of truth.
 pub struct LastRegion {
     pub x: i32,
     pub y: i32,

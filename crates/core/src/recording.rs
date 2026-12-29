@@ -1,6 +1,3 @@
-//! Recording use case — wraps the ffmpeg pipeline and optionally indexes the
-//! finished file in the history store.
-
 use crate::AppError;
 use serde::Deserialize;
 use snapforge_domain::Rect;
@@ -9,8 +6,6 @@ use snapforge_storage::config::{RecordingFormat, RecordingQuality};
 use snapforge_storage::history::is_incomplete_mp4;
 use std::path::{Path, PathBuf};
 
-/// The canonical recording-request schema — the FFI deserializes its JSON
-/// straight into this. One serde definition, shared by every wire path.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct RecordingRequest {
@@ -21,10 +16,7 @@ pub struct RecordingRequest {
     pub fps: u32,
     pub quality: RecordingQuality,
     pub ffmpeg_path: Option<PathBuf>,
-    /// If true, after a successful `stop_recording` the output file is added
-    /// to the screenshot history index (skipped if it's an incomplete mp4).
     pub add_to_history_on_stop: bool,
-    /// If true, composite mouse-click ripples into the recording.
     pub show_clicks: bool,
 }
 
@@ -44,9 +36,6 @@ impl Default for RecordingRequest {
     }
 }
 
-/// Opaque handle returned by [`start_recording`]. Keep it alive for the
-/// duration of the recording, then pass it (by value or by reference) to the
-/// lifecycle calls.
 pub struct RecordingHandle {
     inner: Option<ffmpeg::RecordingHandle>,
     output_path: PathBuf,
@@ -54,24 +43,16 @@ pub struct RecordingHandle {
 }
 
 impl RecordingHandle {
-    /// The file this recording is actually writing. May differ from the
-    /// requested `output_path`: if that name already existed, `start_recording`
-    /// picked a `-N`-suffixed sibling instead of letting ffmpeg overwrite it.
     pub fn output_path(&self) -> &Path {
         &self.output_path
     }
 
-    /// `true` while the encode worker is running or paused; `false` once it
-    /// has exited (including on error — `stop_recording` then returns that
-    /// error) or after the handle was stopped.
     pub fn is_alive(&self) -> bool {
         self.inner
             .as_ref()
             .is_some_and(ffmpeg::RecordingHandle::is_alive)
     }
 
-    /// Pause the recording. Errors if the handle was stopped or the encode
-    /// worker has already exited (the encode layer reports `false`).
     pub fn pause(&self) -> Result<(), AppError> {
         match self.inner.as_ref() {
             Some(h) if h.pause() => Ok(()),
@@ -79,8 +60,6 @@ impl RecordingHandle {
         }
     }
 
-    /// Resume the recording. Errors if the handle was stopped or the encode
-    /// worker has already exited.
     pub fn resume(&self) -> Result<(), AppError> {
         match self.inner.as_ref() {
             Some(h) if h.resume() => Ok(()),
@@ -89,8 +68,6 @@ impl RecordingHandle {
     }
 }
 
-/// Begin a screen recording. Returns immediately — the encode pipeline runs on
-/// a background thread inside the encode crate.
 pub fn start_recording(req: RecordingRequest) -> Result<RecordingHandle, AppError> {
     if req.output_path.as_os_str().is_empty() {
         return Err(AppError::InvalidRequest("output_path is empty".into()));
@@ -103,9 +80,6 @@ pub fn start_recording(req: RecordingRequest) -> Result<RecordingHandle, AppErro
         }
     }
 
-    // Never let ffmpeg (`-y`) clobber an existing file: claim a unique name
-    // up front (an empty placeholder that ffmpeg overwrites) and remove the
-    // placeholder if the pipeline fails to start.
     let output_path = crate::claim_unique_path(&req.output_path)?;
 
     let cfg = RecordConfig {
@@ -132,7 +106,6 @@ pub fn start_recording(req: RecordingRequest) -> Result<RecordingHandle, AppErro
     })
 }
 
-/// Delete `path` if it exists and is zero bytes (an unused placeholder).
 fn remove_if_empty(path: &Path) {
     if std::fs::metadata(path).is_ok_and(|m| m.len() == 0) {
         let _ = std::fs::remove_file(path);
@@ -144,11 +117,6 @@ fn is_playable(path: &Path) -> bool {
         && !is_incomplete_mp4(&path.to_string_lossy())
 }
 
-/// Stop a recording and wait for the encoder to flush. Consumes the handle.
-/// If `add_to_history_on_stop` was set on the original request, the output
-/// file is added to the history index — also when the encoder failed but left
-/// a playable file behind. Best-effort: an empty output (any format) or an
-/// incomplete mp4 is skipped, and an indexing failure is only logged.
 pub fn stop_recording(mut handle: RecordingHandle) -> Result<(), AppError> {
     let inner = handle
         .inner
@@ -172,7 +140,6 @@ pub fn stop_recording(mut handle: RecordingHandle) -> Result<(), AppError> {
     result.map_err(Into::into)
 }
 
-/// See [`RecordingHandle::is_alive`].
 pub fn is_recording_alive(handle: &RecordingHandle) -> bool {
     handle.is_alive()
 }
@@ -191,8 +158,6 @@ mod tests {
 
     #[test]
     fn deserializes_lowercase_and_pascalcase_enums() {
-        // Request path sends "gif"/"high"; config path uses "Gif"/"High". One
-        // schema, both accepted, same variants.
         let lower: RecordingRequest =
             serde_json::from_str(r#"{"output_path":"/tmp/x.mp4","format":"gif","quality":"high"}"#)
                 .unwrap();

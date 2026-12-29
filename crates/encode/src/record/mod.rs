@@ -27,19 +27,10 @@ pub struct RecordConfig {
     pub format: RecordingFormat,
     pub fps: u32,
     pub quality: RecordingQuality,
-    /// Optional path to the FFmpeg binary (e.g., bundled resource path).
-    /// If None, will search common locations and system PATH.
     pub ffmpeg_path: Option<PathBuf>,
-    /// When true, mouse-click ripples are composited into the recorded frames.
-    /// Requires Input Monitoring permission for the CGEventTap; if that's denied
-    /// the tap silently no-ops and no ripples are drawn.
     pub show_clicks: bool,
 }
 
-/// Find the FFmpeg binary. Checks:
-/// 1. Provided path
-/// 2. `ffmpeg` beside the current executable (bundled in the app)
-/// 3. System PATH
 pub fn find_ffmpeg(provided_path: Option<&PathBuf>) -> Result<PathBuf, RecordError> {
     if let Some(path) = provided_path {
         if path.exists() {
@@ -54,7 +45,6 @@ pub fn find_ffmpeg(provided_path: Option<&PathBuf>) -> Result<PathBuf, RecordErr
         }
     }
 
-    // Check system PATH (cross-platform)
     let check_cmd = if cfg!(target_os = "windows") {
         "where"
     } else {

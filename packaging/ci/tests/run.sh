@@ -162,4 +162,21 @@ if SNAPFORGE_ROOT="$ws" "$BUMP_VERSION" "2.3.5" 2>/dev/null; then
     fail "bump must fail without a [workspace.package] version"
 fi
 
+# --- no-comments.py --------------------------------------------------------
+cat >"$TMP/good.rs" <<'RUST'
+fn f<'a>(x: &'a str) -> char {
+    let _ = ("https://a.b /* no */", r#"a " // no"#, b"\\", '"', '\'', '\u{2F}');
+    // SAFETY: the pointer is valid
+    // for the whole call.
+    unsafe { g(x) }
+}
+RUST
+"$CI_DIR/no-comments.py" "$TMP/good.rs" || fail "strings and SAFETY notes must be allowed"
+for bad in '// a' '/// a' '//! a' '/* a /* b */ c */' 'let x = 1; // a' "let c = '\"'; // a" \
+    $'// SAFETY: a\nlet x = 1;\n// b' $'// SAFETY: a\n/// b'; do
+    printf '%s\n' "$bad" >"$TMP/bad.rs"
+    out="$("$CI_DIR/no-comments.py" "$TMP/bad.rs" 2>&1)" && fail "must reject: $bad"
+    case "$out" in *"1 comment(s) found"*) ;; *) fail "expected one finding for: $bad, got: $out" ;; esac
+done
+
 echo "release tooling tests: OK"

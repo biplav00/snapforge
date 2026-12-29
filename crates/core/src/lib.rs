@@ -1,13 +1,3 @@
-//! High-level use-case layer for snapforge.
-//!
-//! This crate sits above the domain/capture/encode/storage crates and
-//! orchestrates them into single end-to-end operations (take a screenshot,
-//! start a recording). It knows nothing about the interface, which is `app/`.
-//!
-//! Use cases accept a request DTO and return a result DTO (or a handle for
-//! long-running operations). Errors are normalised through the [`AppError`]
-//! enum so callers only have one error type to handle.
-
 use thiserror::Error;
 
 pub mod recording;
@@ -16,9 +6,6 @@ pub mod screenshot;
 pub use snapforge_domain::{CaptureFormat, Rect};
 pub use snapforge_storage::config::{RecordingFormat, RecordingQuality};
 
-/// Single error type returned by every use case. Each variant wraps the
-/// underlying crate-level error so callers can still recover the original
-/// message via `Display`.
 #[derive(Debug, Error)]
 pub enum AppError {
     #[error("capture failed: {0}")]
@@ -35,19 +22,10 @@ pub enum AppError {
     Storage(#[from] snapforge_storage::history::HistoryError),
     #[error("invalid request: {0}")]
     InvalidRequest(String),
-    /// Filesystem failure outside a sub-crate (e.g. reserving an output path).
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 }
 
-/// Atomically reserve a not-yet-existing output path derived from `path`.
-///
-/// If `path` is free it is used as-is; otherwise `-1`, `-2`, … is appended
-/// to the stem (`shot.png` → `shot-1.png`) until a free name is found. The
-/// winning name is claimed by creating an empty file with `create_new`, so
-/// two saves racing in the same second (same timestamped name) can never
-/// pick the same file and overwrite each other. The caller then overwrites
-/// the placeholder, and should delete it if the write fails.
 pub(crate) fn claim_unique_path(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     use std::io::ErrorKind;
     if let Some(parent) = path.parent() {

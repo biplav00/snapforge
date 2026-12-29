@@ -9,26 +9,16 @@ pub enum ClipboardError {
     SetFailed(String),
 }
 
-/// Copy an RgbaImage to the system clipboard.
-///
-/// On macOS, writes PNG data directly to NSPasteboard via objc2.
-/// On Windows, writes a DIB bitmap via Win32 clipboard API.
-/// On Linux, pipes PNG data to wl-copy or xclip.
 pub fn copy_image_to_clipboard(image: &RgbaImage) -> Result<(), ClipboardError> {
     copy_image_to_clipboard_with_png(image, None)
 }
 
-/// Like [`copy_image_to_clipboard`], but reuses `png` (an already-encoded PNG
-/// of `image`) when given, so a caller that just saved the same image as PNG
-/// doesn't pay for a second encode. Windows ignores `png` and uses the raw
-/// RGBA buffer.
 pub fn copy_image_to_clipboard_with_png(
     image: &RgbaImage,
     png: Option<&[u8]>,
 ) -> Result<(), ClipboardError> {
     #[cfg(target_os = "windows")]
     {
-        // Windows path takes the raw RGBA buffer directly — skip PNG encoding.
         let _ = png;
         return copy_png_to_clipboard_win(image);
     }
@@ -67,12 +57,6 @@ pub fn copy_image_to_clipboard_with_png(
     }
 }
 
-/// Write PNG bytes directly to macOS NSPasteboard using objc2.
-/// No temp file or process spawn — uses the native Cocoa pasteboard API.
-///
-/// Wrapped in an autorelease pool: this runs on QThreadPool worker threads,
-/// which have no Cocoa-managed pool, so autoreleased pasteboard objects would
-/// otherwise leak for the thread's lifetime.
 #[cfg(target_os = "macos")]
 fn copy_png_to_pasteboard(png_bytes: &[u8]) -> Result<(), ClipboardError> {
     objc2::rc::autoreleasepool(|_| copy_png_to_pasteboard_inner(png_bytes))
@@ -86,7 +70,6 @@ fn copy_png_to_pasteboard_inner(png_bytes: &[u8]) -> Result<(), ClipboardError> 
     use objc2_foundation::NSData;
 
     unsafe {
-        // Find NSPasteboard class — may not exist in headless/test environments
         let cls = AnyClass::get(c"NSPasteboard").ok_or_else(|| {
             ClipboardError::AccessFailed("NSPasteboard class not available".to_string())
         })?;
@@ -108,8 +91,6 @@ fn copy_png_to_pasteboard_inner(png_bytes: &[u8]) -> Result<(), ClipboardError> 
     Ok(())
 }
 
-/// Write PNG to clipboard on Windows using clipboard-win (direct Win32 API).
-/// Decodes PNG to a DIB bitmap and sets it via the Win32 clipboard API.
 #[cfg(target_os = "windows")]
 fn copy_png_to_clipboard_win(image: &RgbaImage) -> Result<(), ClipboardError> {
     let mut clipboard =
@@ -126,11 +107,8 @@ fn copy_png_to_clipboard_win(image: &RgbaImage) -> Result<(), ClipboardError> {
         .map_err(|e| ClipboardError::SetFailed(e.to_string()))
 }
 
-/// Write PNG to clipboard on Linux using xclip or wl-copy.
 #[cfg(target_os = "linux")]
 fn copy_png_via_tool(png_bytes: &[u8]) -> Result<(), ClipboardError> {
-    // Try wl-copy first (Wayland), falling back to xclip (X11) when wl-copy
-    // is missing OR fails — e.g. wl-copy installed but running under X11.
     let wl_err = match pipe_to_clipboard_tool("wl-copy", &["--type", "image/png"], png_bytes) {
         Ok(()) => return Ok(()),
         Err(e) => e,
@@ -143,8 +121,6 @@ fn copy_png_via_tool(png_bytes: &[u8]) -> Result<(), ClipboardError> {
     .map_err(|xclip_err| ClipboardError::SetFailed(format!("{}; fallback: {}", wl_err, xclip_err)))
 }
 
-/// Spawn `cmd`, pipe `bytes` to its stdin, and wait for it. The child is
-/// always reaped — including on write errors — so no zombie is left behind.
 #[cfg(target_os = "linux")]
 fn pipe_to_clipboard_tool(cmd: &str, args: &[&str], bytes: &[u8]) -> Result<(), ClipboardError> {
     use std::io::Write;
@@ -156,13 +132,10 @@ fn pipe_to_clipboard_tool(cmd: &str, args: &[&str], bytes: &[u8]) -> Result<(), 
         .map_err(|e| ClipboardError::SetFailed(format!("failed to spawn {}: {}", cmd, e)))?;
 
     let write_result = match child.stdin.take() {
-        // stdin drops at the end of this arm, closing the pipe; wl-copy/xclip
-        // wait for EOF before exiting.
         Some(mut stdin) => stdin.write_all(bytes),
         None => Ok(()),
     };
 
-    // Wait even when the write failed, so the child never becomes a zombie.
     let status = child
         .wait()
         .map_err(|e| ClipboardError::SetFailed(format!("waiting for {} failed: {}", cmd, e)))?;
@@ -186,7 +159,6 @@ mod tests {
     #[test]
     fn test_copy_small_image() {
         let img = RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255]));
-        // May fail in headless CI — just verify no panic
         let _ = copy_image_to_clipboard(&img);
     }
 
@@ -217,7 +189,6 @@ mod tests {
             image::ExtendedColorType::Rgba8,
         )
         .unwrap();
-        // PNG magic bytes (also proves the buffer is non-empty).
         assert_eq!(png_bytes.get(0..4), Some(&[0x89, b'P', b'N', b'G'][..]));
     }
 

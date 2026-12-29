@@ -5,18 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use thiserror::Error;
 
-/// Serializes every config save (and the self-heal rewrite in `load`) within
-/// this process so two threads can't interleave writes to config.json.
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
 const DEFAULT_FILENAME_PATTERN: &str = "screenshot-{date}-{time}";
-/// Highest fps the Preferences UI offers (10/15/24/30/60).
 const MAX_CONFIG_FPS: u32 = 60;
 
-/// Per-field lenient deserializer: an unknown enum spelling or an
-/// out-of-type value (e.g. `"jpg_quality": 300`) falls back to that field's
-/// default with a warning instead of failing the whole config parse — which
-/// would otherwise discard every other valid setting via the self-heal path.
 fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -65,10 +58,6 @@ pub enum ConfigError {
     Parse(#[from] serde_json::Error),
 }
 
-// Serializes as the variant name ("Mp4"/"Gif", "Low"/"Medium"/"High") — the
-// representation already on disk and in the Qt config bridge. The `alias`
-// attributes also accept the lowercase spellings the recording request JSON
-// sends, so the two wire paths share one serde definition and can't drift.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub enum RecordingFormat {
     #[default]
@@ -98,8 +87,6 @@ pub struct RecordingConfig {
     pub fps: u32,
     #[serde(deserialize_with = "lenient")]
     pub quality: RecordingQuality,
-    // Persist the "show clicks while recording" toggle. Without this field serde
-    // silently dropped the key on every save, so the checkbox never stuck.
     #[serde(deserialize_with = "lenient")]
     pub show_clicks: bool,
 }
@@ -136,10 +123,6 @@ pub struct AppConfig {
     pub filename_pattern: String,
     #[serde(deserialize_with = "lenient")]
     pub recording: RecordingConfig,
-    /// Catch-all for fields the Qt frontend persists that Rust doesn't model
-    /// (e.g. `hotkeys`, `theme`). Without this, a save+load round-trip would
-    /// silently strip every Qt-only field. BTreeMap so on-disk key order is
-    /// stable across saves.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -181,16 +164,10 @@ impl AppConfig {
         Self::load_from(&Self::config_path())
     }
 
-    /// Load (and normalize) the config at `path`. A missing file yields
-    /// defaults. An oversized, non-UTF-8, or unparseable file is moved aside
-    /// as `.bak-<ts>` and defaults are returned; defaults are only written
-    /// back over `path` once the bad original has been safely preserved.
     pub fn load_from(path: &Path) -> Result<Self, ConfigError> {
         if !path.exists() {
             return Ok(Self::default());
         }
-        // 4 MiB ceiling — well above any legitimate config; protects against a corrupt
-        // or attacker-supplied file ballooning RAM.
         const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
         if let Ok(meta) = std::fs::metadata(path) {
             if meta.len() > MAX_CONFIG_BYTES {
@@ -200,9 +177,6 @@ impl AppConfig {
                 ));
             }
         }
-        // Read raw bytes: `from_slice` reports invalid UTF-8 as a parse error,
-        // so a non-UTF-8 file goes through the same backup-and-defaults path
-        // instead of surfacing an IO error on every launch.
         let bytes = std::fs::read(path)?;
         match serde_json::from_slice::<Self>(&bytes) {
             Ok(mut config) => {
@@ -213,8 +187,6 @@ impl AppConfig {
         }
     }
 
-    /// Preserve the bad file, then return defaults. If the backup failed the
-    /// original is left untouched (we never destroy the user's only copy).
     fn self_heal(path: &Path, why: &str) -> Self {
         let default = Self::default();
         let _guard = CONFIG_LOCK
@@ -251,14 +223,6 @@ impl AppConfig {
         default
     }
 
-    /// Clamp / repair values a hand-edited or stale config could carry:
-    /// - `~`-prefixed `save_directory` is expanded; a relative or empty one
-    ///   falls back to the default (relative paths would resolve against the
-    ///   app's unpredictable CWD);
-    /// - `jpg_quality` is clamped to 1..=100;
-    /// - `recording.fps` is clamped to 1..=60 (the UI's range; 0 → default);
-    /// - `filename_pattern` containing a path separator, `..`, or NUL — or
-    ///   empty — falls back to the default (it must name a file, not a path).
     pub fn normalize(&mut self) {
         let dir = self.save_directory.to_string_lossy().into_owned();
         if dir == "~" || dir.starts_with("~/") {
@@ -298,8 +262,6 @@ impl AppConfig {
         self.save_to(&Self::config_path())
     }
 
-    /// Serialize to `path` atomically (temp + fsync + rename) under the
-    /// process-wide config lock.
     pub fn save_to(&self, path: &Path) -> Result<(), ConfigError> {
         let contents = serde_json::to_string_pretty(self)?;
         let _guard = CONFIG_LOCK
@@ -373,8 +335,6 @@ mod tests {
 
     #[test]
     fn save_to_preserves_unknown_fields() {
-        // Qt-only top-level keys (`hotkeys`, `theme`) must survive a
-        // load -> save -> load round-trip via the `extra` flatten map.
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("config.json");
         fs::write(
@@ -408,8 +368,6 @@ mod tests {
         let loaded = AppConfig::load_from(&path).unwrap();
         assert_eq!(loaded.jpg_quality, 90);
         assert_eq!(backups_in(tmp.path()), 1);
-        // The defaults were written back, so a second load is clean and does
-        // NOT create another backup.
         let _ = AppConfig::load_from(&path).unwrap();
         assert_eq!(backups_in(tmp.path()), 1);
         let rewritten: serde_json::Value =

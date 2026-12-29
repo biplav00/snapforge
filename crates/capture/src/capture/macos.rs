@@ -49,34 +49,18 @@ extern "C" {
     fn CGDisplayModeGetWidth(mode: *const std::ffi::c_void) -> usize;
     fn CGDisplayModeRelease(mode: *const std::ffi::c_void);
     fn CGMainDisplayID() -> u32;
-    /// Legacy display capture API. Deprecated in macOS 14 in favor of SCK,
-    /// but still functional and the only path that reliably captures
-    /// fullscreen-Space content (SCK returns a black frame for many
-    /// fullscreen apps on macOS 14+). Returns NULL on failure.
     fn CGDisplayCreateImage(display: u32) -> *mut objc2_core_graphics::CGImage;
-    /// Returns the number of displays that contain `point` and fills `displays` with their IDs.
     fn CGGetDisplaysWithPoint(
         point: CGPointRaw,
         max_displays: u32,
         displays: *mut u32,
         matching_count: *mut u32,
     ) -> i32;
-    /// Synchronous, in-process display list. The first entry is the main
-    /// (menu-bar) display. Needs no TCC grant, unlike SCShareableContent.
     fn CGGetActiveDisplayList(max_displays: u32, displays: *mut u32, count: *mut u32) -> i32;
-    /// Primary display of the mirror set `display` belongs to, or 0
-    /// (kCGNullDirectDisplay) when it isn't mirroring another display.
     fn CGDisplayMirrorsDisplay(display: u32) -> u32;
-    /// Non-zero while the display is connected (stays true while asleep).
     fn CGDisplayIsOnline(display: u32) -> u32;
-    /// Returns the display's bounds in the global desktop (point) coordinate
-    /// space. The origin is non-zero for any display that isn't the primary.
     fn CGDisplayBounds(display: u32) -> CGRectRaw;
 }
-
-// ---------------------------------------------------------------------------
-// OS version guards
-// ---------------------------------------------------------------------------
 
 fn os_at_least(major: isize, minor: isize) -> bool {
     NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion {
@@ -86,14 +70,11 @@ fn os_at_least(major: isize, minor: isize) -> bool {
     })
 }
 
-/// SCShareableContent exists from macOS 12.3. Calling it on an older system
-/// would hit objc2's missing-class panic, so every SCK path checks first.
 fn sck_content_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| os_at_least(12, 3))
 }
 
-/// SCScreenshotManager (used for every SCK frame we grab) needs macOS 14.
 fn ensure_sck_screenshot_available() -> Result<(), CaptureError> {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     let ok = *AVAILABLE.get_or_init(|| {
@@ -112,21 +93,6 @@ fn ensure_sck_screenshot_available() -> Result<(), CaptureError> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Display enumeration (CoreGraphics — synchronous, no TCC)
-// ---------------------------------------------------------------------------
-
-/// Active, drawable displays in CoreGraphics order: index 0 is the main
-/// (menu-bar) display. Displays that merely mirror another display are
-/// dropped — capturing them would duplicate their mirror-set primary.
-///
-/// This is the single source of truth for "display index". It replaces the
-/// previous SCShareableContent-based list, which could block the calling
-/// (often the Qt main) thread for up to 2s, returned an empty list on timeout
-/// or without Screen Recording permission, and made even the CoreGraphics
-/// screenshot path depend on SCK. CGGetActiveDisplayList is an in-process
-/// call, so no cache is needed (and none can go stale across a topology
-/// change).
 fn active_display_ids() -> Vec<u32> {
     let mut count: u32 = 0;
     // SAFETY: a null buffer with max 0 asks only for the count.
@@ -147,8 +113,6 @@ fn active_display_ids() -> Vec<u32> {
     ids
 }
 
-/// Resolve a display index (CoreGraphics active-display order, see
-/// [`active_display_ids`]) to its CGDirectDisplayID.
 fn display_id_for_index(display: usize) -> Result<u32, CaptureError> {
     active_display_ids()
         .get(display)
@@ -156,9 +120,6 @@ fn display_id_for_index(display: usize) -> Result<u32, CaptureError> {
         .ok_or(CaptureError::NoDisplay(display))
 }
 
-/// Point-to-pixel scale of a display's current mode (pixel width / point
-/// width). Falls back to 1.0 when the mode can't be read: assuming Retina
-/// would double every coordinate on a non-Retina display.
 fn display_scale(display_id: u32) -> Option<f64> {
     unsafe {
         let mode = CGDisplayCopyDisplayMode(display_id);
@@ -172,41 +133,26 @@ fn display_scale(display_id: u32) -> Option<f64> {
     }
 }
 
-/// Get the point-to-pixel scale factor of the primary display.
-/// Returns 1.0 on non-Retina, 2.0 on Retina (typically); 1.0 if the display
-/// mode can't be read.
 pub fn primary_display_scale_factor() -> f64 {
     display_scale(unsafe { CGMainDisplayID() }).unwrap_or(1.0)
 }
 
-/// Get the native pixel size of a display by index (Retina-aware).
 pub fn display_pixel_size_for_index(display: usize) -> Result<(usize, usize), CaptureError> {
     let display_id = display_id_for_index(display)?;
     display_pixel_size(display_id)
 }
 
-/// Get the point-to-pixel scale factor of a display by index.
-/// Returns 1.0 on non-Retina, 2.0 on Retina (typically); falls back to 1.0
-/// if the display mode can't be read (matching `primary_display_scale_factor`).
 pub fn display_scale_factor_for(display: usize) -> Result<f64, CaptureError> {
     let display_id = display_id_for_index(display)?;
     Ok(display_scale(display_id).unwrap_or(1.0))
 }
 
-/// Get a display's origin in global desktop point coordinates by index.
-/// (0, 0) for the primary display; non-zero for secondary displays.
 pub fn display_origin_points(display: usize) -> Result<(f64, f64), CaptureError> {
     let display_id = display_id_for_index(display)?;
     let bounds = unsafe { CGDisplayBounds(display_id) };
     Ok((bounds.origin.x, bounds.origin.y))
 }
 
-/// Get the true backing pixel dimensions for a display (Retina-aware).
-///
-/// Derived from `CGDisplayBounds` (which reflects rotation) times the mode's
-/// pixel/point ratio. `CGDisplayModeGetPixelWidth/Height` alone describe the
-/// *unrotated* mode, so a 90°-rotated display would get width/height swapped.
-/// Returns Err if the display mode can't be read or the bounds are empty.
 fn display_pixel_size(display_id: u32) -> Result<(usize, usize), CaptureError> {
     let scale = display_scale(display_id).ok_or(CaptureError::CaptureFailed)?;
     let bounds = unsafe { CGDisplayBounds(display_id) };
@@ -218,9 +164,6 @@ fn display_pixel_size(display_id: u32) -> Result<(usize, usize), CaptureError> {
     Ok((w as usize, h as usize))
 }
 
-/// Downscale `(native_w, native_h)` so the longer side is at most
-/// `max_dimension` (never upscaling), then round both down to even numbers
-/// (libx264 yuv420p requirement). `None` keeps the native size.
 fn scaled_even_size(native_w: usize, native_h: usize, max_dimension: Option<u32>) -> (u32, u32) {
     let (w, h) = match max_dimension {
         Some(_) if native_w == 0 || native_h == 0 => (0, 0),
@@ -236,27 +179,10 @@ fn scaled_even_size(native_w: usize, native_h: usize, max_dimension: Option<u32>
     ((w & !1) as u32, (h & !1) as u32)
 }
 
-// ---------------------------------------------------------------------------
-// Permission
-// ---------------------------------------------------------------------------
-
-/// Latches once we've established this process can't see screen-recording
-/// permission. macOS only applies a freshly-granted Screen Recording grant to
-/// processes started *after* the grant; a running process keeps getting the
-/// system prompt every time it touches SCK. Latching means we stop pinging
-/// SCK after the first denial of this session, so the user isn't spammed with
-/// repeated TCC dialogs. Cleared whenever `CGPreflightScreenCaptureAccess`
-/// reports true.
 static PERMISSION_DENIED_LATCH: AtomicBool = AtomicBool::new(false);
 
-/// Set after `request_screen_capture_permission` triggers the system dialog
-/// once. Subsequent requests in the same process are no-ops to avoid stacking
-/// dialogs that the user can't dismiss into a usable state without a restart.
 static PERMISSION_REQUESTED_THIS_SESSION: AtomicBool = AtomicBool::new(false);
 
-/// Live preflight check. Never cached: it's cheap and the grant can be
-/// revoked mid-session, so a latched "granted" would lie. Clears the denied
-/// latch on success so SCK may be tried again.
 fn preflight_screen_capture() -> bool {
     let granted = unsafe { CGPreflightScreenCaptureAccess() };
     if granted {
@@ -265,21 +191,10 @@ fn preflight_screen_capture() -> bool {
     granted
 }
 
-/// Check if screen recording permission is granted.
-///
-/// A pure status query: it never touches ScreenCaptureKit, because an SCK
-/// content query from an ungranted process raises the TCC prompt — doing that
-/// here and again in `request_screen_capture_permission` produced a double
-/// prompt.
 pub fn has_screen_capture_permission() -> bool {
     preflight_screen_capture()
 }
 
-/// Request screen recording permission. Triggers the system dialog the first
-/// time it's called per session and returns whatever Core Graphics reports.
-/// Subsequent calls in the same process are no-ops (return the live preflight
-/// result) — macOS applies the grant only to *new* processes, so re-prompting
-/// the same process doesn't help and just spams the user.
 pub fn request_screen_capture_permission() -> bool {
     if preflight_screen_capture() {
         return true;
@@ -294,42 +209,17 @@ pub fn request_screen_capture_permission() -> bool {
     result
 }
 
-// ---------------------------------------------------------------------------
-// SCK display lookup (only for SCK-specific capture paths)
-// ---------------------------------------------------------------------------
-
-/// SCShareableContent can take seconds to answer when the SCK daemon is busy
-/// (first call after login, wake from sleep). Recording setup runs on a
-/// worker thread, so it gets a generous timeout instead of failing spuriously.
 const SCK_CONTENT_TIMEOUT: Duration = Duration::from_secs(6);
 
-/// Screenshot budget per SCK step (display lookup, then the capture itself).
-/// Screenshots are interactive, so on a slow/hung SCK daemon we'd rather fall
-/// back to `CGDisplayCreateImage` quickly than keep the user waiting.
 const SCK_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Per-frame budget for the screenshot-per-frame recording fallback.
 const SCK_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// `kCGColorSpaceSRGB`. Every capture path produces sRGB pixels: SCK is asked
-/// for it via `SCStreamConfiguration.colorSpaceName`, and CoreGraphics images
-/// in any other colour space are converted (see [`with_cg_pixels`]). Saved
-/// PNG/JPEG files and the BT.709-tagged MP4 are untagged/sRGB-assumed, so
-/// handing them display-space (e.g. Display P3) bytes shifts colours.
 fn srgb_color_space_name() -> &'static CFString {
     // SAFETY: immutable CoreGraphics constant.
     unsafe { objc2_core_graphics::kCGColorSpaceSRGB }
 }
 
-/// Fetch available displays via SCShareableContent (async → sync bridge).
-/// Returns `None` if SCK is unavailable on this OS, doesn't respond within
-/// `timeout`, or errors.
-///
-/// Skips the SCK call entirely while the per-session permission-denied latch
-/// is set (and preflight still says no): SCShareableContent triggers the
-/// macOS TCC dialog every time it's called from a process that hasn't been
-/// granted Screen Recording, so repeating the call after a known denial just
-/// spams the user.
 fn get_shareable_displays(timeout: Duration) -> Option<Retained<NSArray<SCDisplay>>> {
     if !sck_content_available() {
         return None;
@@ -338,15 +228,6 @@ fn get_shareable_displays(timeout: Duration) -> Option<Retained<NSArray<SCDispla
         return None;
     }
 
-    /// Moves the SCK display array from the completion-handler queue back to
-    /// the calling thread. `Retained<NSArray<SCDisplay>>` is not `Send` in
-    /// objc2's conservative typing, but this specific transfer is sound: the
-    /// array and its SCDisplay entries are immutable snapshot objects that
-    /// ScreenCaptureKit itself hands across queues, and we MOVE the sole
-    /// retained reference (never share it between threads).
-    // ponytail: consumers (SCContentFilter creation) genuinely need the
-    // SCDisplay object on their own thread, so an ObjC object must cross —
-    // this wrapper makes that crossing explicit instead of eliminating it.
     struct SendableDisplays(Retained<NSArray<SCDisplay>>);
     unsafe impl Send for SendableDisplays {}
 
@@ -371,17 +252,12 @@ fn get_shareable_displays(timeout: Duration) -> Option<Retained<NSArray<SCDispla
     let result = rx.recv_timeout(timeout).ok().flatten().map(|d| d.0);
 
     if result.is_none() && !unsafe { CGPreflightScreenCaptureAccess() } {
-        // SCK gave us nothing and the system says permission isn't granted.
-        // Latch so we don't trigger another TCC prompt on the next call.
-        // The latch clears if preflight ever flips back to true.
         PERMISSION_DENIED_LATCH.store(true, Ordering::Relaxed);
     }
 
     result
 }
 
-/// Find the SCDisplay object for a CGDirectDisplayID. `display` is only used
-/// for the error value.
 fn sc_display_for_id(
     display: usize,
     target_id: u32,
@@ -402,9 +278,6 @@ pub fn display_count() -> usize {
     n
 }
 
-/// Map a screen point (in global point coordinates) to the display index
-/// in [`active_display_ids`] order. Returns None if no display contains the
-/// point or the mapping fails.
 pub fn display_at_point(x: i32, y: i32) -> Option<usize> {
     let mut matches: [u32; 16] = [0; 16];
     let mut count: u32 = 0;
@@ -423,24 +296,13 @@ pub fn display_at_point(x: i32, y: i32) -> Option<usize> {
         return None;
     }
     let ids = active_display_ids();
-    // With mirroring, several displays contain the point; take the first one
-    // that's in our (mirror-filtered) list, i.e. the mirror-set primary.
-    // A display not in our list honors the C contract (-1 == None) instead of
-    // silently snapping to 0.
     matches[..(count as usize).min(matches.len())]
         .iter()
         .find_map(|m| ids.iter().position(|id| id == m))
 }
 
-/// Capture the full screen for a given display index.
-///
-/// SCK completion handlers need the main RunLoop to be free, so when called
-/// from the main thread we off-load the capture to a short-lived worker
-/// thread and join it.
 pub fn capture_fullscreen(display: usize) -> Result<RgbaImage, CaptureError> {
     if is_main_thread() {
-        // Spawn+join: SCK ObjC objects are not Send, so we build them on the
-        // worker thread. Only the resulting RgbaImage (Send) crosses back.
         std::thread::spawn(move || capture_fullscreen_inner(display))
             .join()
             .map_err(|_| CaptureError::CaptureFailed)?
@@ -451,21 +313,12 @@ pub fn capture_fullscreen(display: usize) -> Result<RgbaImage, CaptureError> {
 
 fn capture_fullscreen_inner(display: usize) -> Result<RgbaImage, CaptureError> {
     let target_id = display_id_for_index(display)?;
-    // Primary: ScreenCaptureKit (`SCScreenshotManager`, sRGB). Fallback:
-    // the deprecated `CGDisplayCreateImage`, only reached when SCK fails
-    // (timeout, daemon trouble, denied permission) or returns an all-black
-    // frame — SCK can do that for some fullscreen-Space apps (commit
-    // `6982101`), where the legacy API still sees the content.
     screenshot_with_fallback(
         || capture_fullscreen_via_sck(display, target_id),
         || capture_via_cgdisplay(target_id),
     )
 }
 
-/// Pick a screenshot from the primary (SCK) and fallback (CG) paths: the
-/// first non-black image wins; a black image is still better than an error
-/// (the screen may really be black); the fallback runs only when the primary
-/// failed or came back black.
 fn screenshot_with_fallback(
     primary: impl FnOnce() -> Result<RgbaImage, CaptureError>,
     fallback: impl FnOnce() -> Option<RgbaImage>,
@@ -488,23 +341,17 @@ fn screenshot_with_fallback(
     }
 }
 
-/// Capture a display via CGDisplayCreateImage and convert to sRGB RGBA.
-/// Returns None on any failure.
 fn capture_via_cgdisplay(display_id: u32) -> Option<RgbaImage> {
     use objc2_core_graphics::CGImage;
     let cg_ptr = unsafe { CGDisplayCreateImage(display_id) };
     if cg_ptr.is_null() {
         return None;
     }
-    // CGImageRef is owned by the caller per Create rule — we must release it.
-    // Rust binding's Retained::from_raw takes ownership and releases on drop.
     let cg_image: Retained<CGImage> = unsafe { Retained::from_raw(cg_ptr)? };
     cg_image_to_rgba(&cg_image).ok()
 }
 
 fn is_all_zero(img: &RgbaImage) -> bool {
-    // Cheap check: scan only every Nth pixel. A real screenshot will have
-    // some non-zero pixel within the first few hundred samples.
     let (pixels, _) = img.as_raw().as_chunks::<4>();
     pixels
         .iter()
@@ -512,7 +359,6 @@ fn is_all_zero(img: &RgbaImage) -> bool {
         .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
 }
 
-/// Build a display-wide SCK content filter (no excluded windows).
 fn display_filter(sc_display: &SCDisplay) -> Retained<SCContentFilter> {
     unsafe {
         let excluded: Retained<NSArray<SCWindow>> = NSArray::new();
@@ -524,8 +370,6 @@ fn display_filter(sc_display: &SCDisplay) -> Retained<SCContentFilter> {
     }
 }
 
-/// `SCStreamConfiguration` for a single BGRA, sRGB screenshot of `w`×`h`
-/// pixels (both 0 = SCK's default size).
 fn screenshot_config(w: usize, h: usize, shows_cursor: bool) -> Retained<SCStreamConfiguration> {
     // SAFETY: plain property setters on a fresh configuration object.
     unsafe {
@@ -543,25 +387,16 @@ fn screenshot_config(w: usize, h: usize, shows_cursor: bool) -> Retained<SCStrea
 
 fn capture_fullscreen_via_sck(display: usize, target_id: u32) -> Result<RgbaImage, CaptureError> {
     ensure_sck_screenshot_available()?;
-    // Without the Screen Recording grant SCK can only fail (and would raise
-    // the TCC prompt doing so); go straight to the CoreGraphics fallback,
-    // which is what an ungranted capture always used.
     if !preflight_screen_capture() {
         return Err(CaptureError::CaptureFailed);
     }
     let sc_display = sc_display_for_id(display, target_id, SCK_SCREENSHOT_TIMEOUT)?;
-    // Whole display, no excluded windows: same content CGDisplayCreateImage
-    // returned (menu bar, Dock, every window). Snapforge's region overlay is
-    // only shown after the capture completes, so it can't end up in the shot.
     let filter = display_filter(&sc_display);
     let (w, h) = display_pixel_size(target_id)?;
     let config = screenshot_config(w, h, false);
     capture_with_filter(filter.as_ref(), config.as_ref())
 }
 
-/// Check if we're on the main thread. Uses pthread — Apple guarantees the
-/// process's first thread is the main/UI thread, which matches what Cocoa
-/// considers "main".
 fn is_main_thread() -> bool {
     extern "C" {
         fn pthread_main_np() -> i32;
@@ -569,8 +404,6 @@ fn is_main_thread() -> bool {
     unsafe { pthread_main_np() != 0 }
 }
 
-/// Compute the downscaled recording output size WITHOUT building SCK objects.
-/// Safe to call on the main thread. Returns the even-aligned (width, height).
 pub fn compute_recording_output_size(
     display: usize,
     max_dimension: Option<u32>,
@@ -580,7 +413,6 @@ pub fn compute_recording_output_size(
     Ok(scaled_even_size(native_w, native_h, max_dimension))
 }
 
-/// Capture a single frame using a pre-built filter and config.
 fn capture_with_filter(
     filter: &SCContentFilter,
     config: &SCStreamConfiguration,
@@ -611,21 +443,15 @@ fn capture_with_filter(
         .ok_or(CaptureError::CaptureFailed)
 }
 
-/// A reusable capture context that holds pre-built SCK filter and config.
-/// Create once, call `capture_frame()` repeatedly for recording.
-/// IMPORTANT: Must be used on the same thread it was created on (ObjC objects are not Send).
 pub struct CaptureContext {
     filter: Retained<SCContentFilter>,
     config: Retained<SCStreamConfiguration>,
-    /// Index the context was created for — reported in `NoDisplay` errors.
     display: usize,
-    /// CGDirectDisplayID the filter targets, for the per-frame liveness check.
     display_id: u32,
     pub output_width: u32,
     pub output_height: u32,
 }
 
-/// A raw captured frame in tightly-packed BGRA format (what SCK returns natively).
 pub struct RawFrame {
     pub bytes: Vec<u8>,
     pub width: u32,
@@ -633,9 +459,6 @@ pub struct RawFrame {
 }
 
 impl CaptureContext {
-    /// Create a capture context for a given display.
-    /// `max_dimension` optionally limits the output size (e.g. 1920 to cap at ~1080p
-    /// while preserving aspect ratio). Pass None for native resolution.
     pub fn new(display: usize, max_dimension: Option<u32>) -> Result<Self, CaptureError> {
         ensure_sck_screenshot_available()?;
         let display_id = display_id_for_index(display)?;
@@ -645,7 +468,6 @@ impl CaptureContext {
         let (native_w, native_h) = display_pixel_size(display_id)?;
         let (out_w, out_h) = scaled_even_size(native_w, native_h, max_dimension);
 
-        // Recordings show the live cursor; screenshots stay cursor-free.
         let config = screenshot_config(out_w as usize, out_h as usize, true);
 
         Ok(Self {
@@ -658,16 +480,7 @@ impl CaptureContext {
         })
     }
 
-    /// Capture a single frame and return raw BGRA bytes — fast path for recording.
-    /// No per-pixel swap. Output is tightly packed `width * height * 4` bytes.
-    ///
-    /// Returns `CaptureError::NoDisplay` once the target display has been
-    /// disconnected: the pre-built filter still references it and SCK would
-    /// otherwise keep failing (or timing out) every frame. Callers should
-    /// treat `NoDisplay` as fatal and stop the recording.
     pub fn capture_frame_raw_bgra(&self) -> Result<RawFrame, CaptureError> {
-        // CGDisplayIsOnline (not IsActive) so a display that's merely asleep
-        // doesn't abort the recording.
         if unsafe { CGDisplayIsOnline(self.display_id) } == 0 {
             return Err(CaptureError::NoDisplay(self.display));
         }
@@ -675,18 +488,11 @@ impl CaptureContext {
     }
 }
 
-/// Frame source for a recording: an [`StreamCapture`] (`SCStream`, the normal
-/// path) or, if the stream can't be started, the older
-/// [`CaptureContext`] that takes one `SCScreenshotManager` screenshot per
-/// frame. Both deliver sRGB BGRA and report `NoDisplay` once the display is
-/// disconnected. Not `Send`: create and use it on the recording worker.
 pub enum RecordingSource {
     Stream(StreamCapture),
     Screenshots(CaptureContext),
 }
 
-/// Try `primary`; on failure log and try `fallback`. A `NoDisplay` from the
-/// primary is returned as-is — the fallback targets the same display.
 fn start_with_fallback<T>(
     primary: impl FnOnce() -> Result<T, CaptureError>,
     fallback: impl FnOnce() -> Result<T, CaptureError>,
@@ -704,9 +510,6 @@ fn start_with_fallback<T>(
 }
 
 impl RecordingSource {
-    /// Start capturing `display` at the recording output size
-    /// ([`compute_recording_output_size`] with `max_dimension`), with the
-    /// cursor visible, at most `fps` frames per second.
     pub fn start(
         display: usize,
         max_dimension: Option<u32>,
@@ -719,14 +522,10 @@ impl RecordingSource {
         )
     }
 
-    /// True when frames come from `SCStream` (not the screenshot fallback).
     pub fn is_stream(&self) -> bool {
         matches!(self, Self::Stream(_))
     }
 
-    /// Hand the current frame to `f`. `Ok(false)` means "no new frame since
-    /// last time" (screen idle — repeat the previous frame); only the stream
-    /// returns it. Errors follow [`CaptureContext::capture_frame_raw_bgra`].
     pub fn next_frame(&mut self, f: impl FnOnce(&RawFrame)) -> Result<bool, CaptureError> {
         match self {
             Self::Stream(s) => s.latest_frame(f),
@@ -737,8 +536,6 @@ impl RecordingSource {
         }
     }
 
-    /// [`Self::next_frame`], but the stream waits up to `timeout` for its
-    /// first frame (the screenshot fallback captures synchronously anyway).
     pub fn first_frame(
         &mut self,
         timeout: Duration,
@@ -751,7 +548,6 @@ impl RecordingSource {
     }
 }
 
-/// Capture a CGImage and return tightly-packed BGRA bytes without channel swap.
 fn capture_bgra_with_filter(
     filter: &SCContentFilter,
     config: &SCStreamConfiguration,
@@ -781,18 +577,11 @@ fn capture_bgra_with_filter(
         .ok_or(CaptureError::CaptureFailed)
 }
 
-/// What the BGRA converters need to know about a CGImage's pixel layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BgraLayout {
-    /// The alpha byte is padding (`NoneSkipFirst`), not real alpha — the
-    /// converters must write 255 instead of copying it.
     force_opaque: bool,
 }
 
-/// Validate that a CGImage is 32bpp / 8bpc with B,G,R,A byte order in memory
-/// (32-bit little-endian, alpha "first" — what both CGDisplayCreateImage and
-/// SCK produce). Anything else is rejected so the caller falls back to
-/// another capture path instead of emitting channel-swapped garbage.
 fn bgra_layout(
     bits_per_pixel: usize,
     bits_per_component: usize,
@@ -803,7 +592,6 @@ fn bgra_layout(
     if bits_per_pixel != 32 || bits_per_component != 8 {
         return Err(CaptureError::ImageDataFailed);
     }
-    // 0x7000 == kCGImageByteOrderMask (the binding's constant is deprecated).
     if byte_order.0 & 0x7000 != O::Order32Little.0 {
         return Err(CaptureError::ImageDataFailed);
     }
@@ -816,7 +604,6 @@ fn bgra_layout(
     }
 }
 
-/// Borrowed view of a validated CGImage's pixel buffer.
 struct CgPixels<'a> {
     width: u32,
     height: u32,
@@ -836,22 +623,12 @@ impl CgPixels<'_> {
     }
 }
 
-/// `CFStringGetCStringPtr`-free spelling of `kCGColorSpaceSRGB`'s value, for
-/// the pure [`needs_srgb_redraw`] decision (a test pins it to the constant).
 const SRGB_NAME: &str = "kCGColorSpaceSRGB";
 
-/// Whether a CGImage must be redrawn into an sRGB BGRA bitmap before its
-/// bytes can be used: either its colour space isn't sRGB (e.g. the display's
-/// Display P3 or an unnamed ICC profile — `CGDisplayCreateImage` returns
-/// those) or its memory layout isn't the BGRA the converters read.
 fn needs_srgb_redraw(color_space_name: Option<&str>, layout_ok: bool) -> bool {
     !layout_ok || color_space_name != Some(SRGB_NAME)
 }
 
-/// Validate `cg_image` (size, pixel layout, colour space, buffer length) and
-/// run `f` over a borrowed sRGB BGRA view of its pixels. Images that aren't
-/// already sRGB BGRA are first converted by CoreGraphics (drawn into an sRGB
-/// bitmap context), so callers always see sRGB.
 fn with_cg_pixels<R>(
     cg_image: &objc2_core_graphics::CGImage,
     f: impl FnOnce(&CgPixels<'_>) -> Result<R, CaptureError>,
@@ -886,7 +663,6 @@ fn with_cg_pixels<R>(
     }
 }
 
-/// Borrow the image's own pixel buffer (already sRGB BGRA).
 fn with_direct_pixels<R>(
     cg_image: &objc2_core_graphics::CGImage,
     width: u32,
@@ -924,10 +700,6 @@ fn with_direct_pixels<R>(
     })
 }
 
-/// Draw the image into a tightly-packed sRGB bitmap context laid out as
-/// BGRA in memory (`PremultipliedFirst | ByteOrder32Little`) — CoreGraphics
-/// does the colour-space conversion — and expose that buffer. Screen
-/// captures are opaque, so alpha is forced to 255.
 fn with_srgb_redraw<R>(
     cg_image: &objc2_core_graphics::CGImage,
     width: u32,
@@ -977,13 +749,11 @@ fn with_srgb_redraw<R>(
     })
 }
 
-/// Extract BGRA bytes from a CGImage without channel swapping.
 fn cg_image_to_bgra(cg_image: &objc2_core_graphics::CGImage) -> Result<RawFrame, CaptureError> {
     with_cg_pixels(cg_image, |px| {
         let row_bytes = px.row_bytes();
         let total_bytes = row_bytes * px.height as usize;
         let mut bytes = vec![0u8; total_bytes];
-        // If the source has no padding, we can copy the whole buffer in one shot.
         if px.bytes_per_row == row_bytes {
             bytes.copy_from_slice(&px.bytes[..total_bytes]);
         } else {
@@ -1019,18 +789,12 @@ fn cg_image_to_rgba(cg_image: &objc2_core_graphics::CGImage) -> Result<RgbaImage
         let mut rgba_buf = vec![0u8; expected_bytes];
         let force_opaque = px.layout.force_opaque;
 
-        // Parallelize across rows: for 4K (~33MB) the channel swap is a
-        // memory-bound serial pass, so we split the tightly-packed destination
-        // into per-row chunks and mirror each to the matching source row. The
-        // source may carry row padding (`bytes_per_row` != width*4), so the
-        // source offset is derived per row from its global row index.
         rgba_buf
             .par_chunks_exact_mut(row_bytes)
             .enumerate()
             .for_each(|(y, dst_row)| {
                 let (src_px, _) = px.row(y).as_chunks::<4>();
                 let (dst_px, _) = dst_row.as_chunks_mut::<4>();
-                // Swap B and R channels: BGRA → RGBA
                 for (src, dst) in src_px.iter().zip(dst_px) {
                     *dst = [
                         src[2],
@@ -1056,7 +820,6 @@ mod tests {
 
     #[test]
     fn has_permission_matches_live_preflight() {
-        // Status query is uncached and SCK-free: it must equal preflight.
         let live = unsafe { CGPreflightScreenCaptureAccess() };
         assert_eq!(has_screen_capture_permission(), live);
         if live {
@@ -1074,7 +837,6 @@ mod tests {
 
     #[test]
     fn display_at_point_origin_is_main_display() {
-        // Global point (0,0) is the main display's top-left corner.
         assert_eq!(display_at_point(0, 0), Some(0));
     }
 
@@ -1096,7 +858,6 @@ mod tests {
     #[test]
     fn scaled_even_size_caps_longest_side_without_upscaling() {
         assert_eq!(scaled_even_size(3840, 2160, Some(1920)), (1920, 1080));
-        // Portrait (rotated display): the height is the long side.
         assert_eq!(scaled_even_size(2160, 3840, Some(1920)), (1080, 1920));
         assert_eq!(scaled_even_size(1280, 720, Some(100_000)), (1280, 720));
         assert_eq!(scaled_even_size(0, 720, Some(640)), (0, 0));
@@ -1120,13 +881,9 @@ mod tests {
     #[test]
     fn bgra_layout_rejects_other_layouts() {
         use objc2_core_graphics::{CGImageAlphaInfo as A, CGImageByteOrderInfo as O};
-        // RGBA in memory (big-endian, alpha last).
         assert!(bgra_layout(32, 8, A::PremultipliedLast, O::Order32Big).is_err());
-        // ARGB in memory (default/big-endian, alpha first).
         assert!(bgra_layout(32, 8, A::PremultipliedFirst, O::OrderDefault).is_err());
-        // Little-endian alpha-last is ABGR in memory.
         assert!(bgra_layout(32, 8, A::NoneSkipLast, O::Order32Little).is_err());
-        // Wide-gamut / HDR formats.
         assert!(bgra_layout(64, 16, A::PremultipliedFirst, O::Order32Little).is_err());
         assert!(bgra_layout(32, 10, A::NoneSkipFirst, O::Order32Little).is_err());
         assert!(bgra_layout(24, 8, A::None, O::Order32Little).is_err());
@@ -1139,13 +896,10 @@ mod tests {
 
     #[test]
     fn srgb_redraw_decision() {
-        // Already sRGB BGRA: use the bytes as-is.
         assert!(!needs_srgb_redraw(Some(SRGB_NAME), true));
-        // Display colour spaces / unnamed ICC profiles must be converted.
         assert!(needs_srgb_redraw(Some("kCGColorSpaceDisplayP3"), true));
         assert!(needs_srgb_redraw(Some("kCGColorSpaceExtendedSRGB"), true));
         assert!(needs_srgb_redraw(None, true));
-        // Non-BGRA layouts are redrawn even when sRGB.
         assert!(needs_srgb_redraw(Some(SRGB_NAME), false));
     }
 
@@ -1169,7 +923,6 @@ mod tests {
 
     #[test]
     fn screenshot_black_beats_error() {
-        // Both black: keep the primary's image (the screen may be black).
         assert!(screenshot_with_fallback(|| Ok(solid(0)), || Some(solid(0))).is_ok());
         assert!(screenshot_with_fallback(|| Ok(solid(0)), || None).is_ok());
         assert!(
@@ -1192,11 +945,9 @@ mod tests {
             start_with_fallback(|| Err(CaptureError::CaptureFailed), || Ok("shots")).unwrap(),
             "shots"
         );
-        // A missing display isn't retried with the fallback.
         let r: Result<&str, _> =
             start_with_fallback(|| Err(CaptureError::NoDisplay(2)), || panic!("unused"));
         assert!(matches!(r, Err(CaptureError::NoDisplay(2))));
-        // Both fail: the fallback's error is reported.
         let r: Result<&str, _> = start_with_fallback(
             || Err(CaptureError::CaptureFailed),
             || Err(CaptureError::ImageDataFailed),
@@ -1212,8 +963,6 @@ mod tests {
         ));
     }
 
-    /// Converting a Display P3 image must yield sRGB BGRA with alpha 255:
-    /// pure P3 red is outside sRGB, so it clips to (255, 0, 0)-ish.
     #[test]
     fn p3_image_is_converted_to_srgb() {
         use objc2_core_graphics::{
@@ -1221,7 +970,6 @@ mod tests {
             CGImageByteOrderInfo,
         };
         let (w, h) = (4usize, 2usize);
-        // BGRA, NoneSkipFirst: pure red in Display P3.
         let mut px = [0u8, 0, 255, 0].repeat(w * h);
         let p3_name = objc2_core_foundation::CFString::from_static_str("kCGColorSpaceDisplayP3");
         let p3 = CGColorSpace::with_name(Some(&p3_name)).expect("P3 colour space");
@@ -1305,8 +1053,6 @@ mod tests {
 
     #[test]
     fn compute_output_size_invalid_display_errors() {
-        // Display index past the end must be NoDisplay, never a panic or a
-        // bogus (0,0) that the recorder would then reject downstream.
         let result = compute_recording_output_size(99, Some(1920));
         assert!(matches!(
             result,
@@ -1316,8 +1062,6 @@ mod tests {
 
     #[test]
     fn compute_output_size_native_dimensions_are_even() {
-        // libx264 yuv420p needs even dimensions; the `& !1` masking must hold
-        // for the no-cap (native) path. Skips if no display / no permission.
         let Ok((w, h)) = compute_recording_output_size(0, None) else {
             return;
         };
@@ -1327,7 +1071,6 @@ mod tests {
 
     #[test]
     fn compute_output_size_respects_max_dimension_cap() {
-        // With a small cap, neither dimension may exceed it, and both stay even.
         let cap = 640u32;
         let Ok((w, h)) = compute_recording_output_size(0, Some(cap)) else {
             return;
@@ -1340,8 +1083,6 @@ mod tests {
 
     #[test]
     fn compute_output_size_huge_cap_does_not_upscale() {
-        // A cap larger than the native size must clamp the scale to 1.0 (no
-        // upscaling) — output should equal the native (even-masked) path.
         let Ok((capped_w, capped_h)) = compute_recording_output_size(0, Some(100_000)) else {
             return;
         };

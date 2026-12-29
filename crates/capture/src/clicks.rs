@@ -1,30 +1,14 @@
-//! Click tracking for recording overlays.
-//!
-//! Captures global mouse click events via CGEventTap on macOS.
-//! Maintains a queue of recent clicks that can be composited into recording frames.
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ClickEvent {
-    /// Global desktop x coordinate in display *points* (CoreGraphics global
-    /// space: origin at the main display's top-left, not scaled by the
-    /// backing scale factor). Multiply by the display's scale factor and
-    /// subtract its origin to get per-display pixels.
     pub x: f64,
-    /// Global desktop y coordinate in display points (see `x`).
     pub y: f64,
-    /// True for a right-mouse-down event, false for left-mouse-down.
     pub right_click: bool,
-    /// When the click occurred
     pub timestamp: Instant,
 }
 
-/// Thread-safe queue of recent click events.
-///
-/// The recording frame compositor polls [`recent_into`](Self::recent_into)
-/// every frame. The bounded `Vec` retains the last 64 clicks.
 #[derive(Clone, Default)]
 pub struct ClickTracker {
     clicks: Arc<Mutex<Vec<ClickEvent>>>,
@@ -37,7 +21,6 @@ impl ClickTracker {
         }
     }
 
-    /// Add a click to the queue.
     pub fn add(&self, x: f64, y: f64, right_click: bool) {
         let event = ClickEvent {
             x,
@@ -47,7 +30,6 @@ impl ClickTracker {
         };
         if let Ok(mut clicks) = self.clicks.lock() {
             clicks.push(event);
-            // Keep only the last 64 clicks to bound memory
             if clicks.len() > 64 {
                 let drop = clicks.len() - 64;
                 clicks.drain(0..drop);
@@ -55,8 +37,6 @@ impl ClickTracker {
         }
     }
 
-    /// Get clicks from within the last `max_age_ms` milliseconds.
-    /// Test-only convenience wrapper; production callers use `recent_into`.
     #[cfg(test)]
     pub fn recent(&self, max_age_ms: u64) -> Vec<ClickEvent> {
         let mut out = Vec::new();
@@ -64,8 +44,6 @@ impl ClickTracker {
         out
     }
 
-    /// Same as `recent`, but writes into a caller-provided Vec to avoid an
-    /// allocation every frame on the recording hot loop.
     pub fn recent_into(&self, max_age_ms: u64, out: &mut Vec<ClickEvent>) {
         out.clear();
         let Ok(clicks) = self.clicks.lock() else {
@@ -79,9 +57,6 @@ impl ClickTracker {
         }
     }
 
-    /// Start the macOS event tap that feeds this tracker.
-    /// Returns a handle that stops the tap when dropped.
-    /// Requires Input Monitoring permission.
     #[cfg(target_os = "macos")]
     pub fn start_macos_tap(&self) -> Option<MacOSClickTapHandle> {
         macos_tap::start(self.clone())
@@ -91,8 +66,6 @@ impl ClickTracker {
 #[cfg(target_os = "macos")]
 pub use macos_tap::MacOSClickTapHandle;
 
-/// True if the click tap may listen for events. When the Input Monitoring
-/// grant is missing, macOS adds the app to its list and may prompt once.
 #[cfg(target_os = "macos")]
 pub fn request_permission() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -103,20 +76,11 @@ pub fn request_permission() -> bool {
     unsafe { CGRequestListenEventAccess() }
 }
 
-/// There is no click tap, and so no grant to miss, off macOS.
 #[cfg(not(target_os = "macos"))]
 pub fn request_permission() -> bool {
     true
 }
 
-/// Rate limiter for re-enabling a click tap that macOS disabled.
-///
-/// A tap gets disabled transiently (callback over its time budget) or
-/// persistently (Input Monitoring revoked — every re-enable is immediately
-/// followed by another disable). Allow at most `max` re-enables in a burst;
-/// a burst ends once `window` passes with no disable, after which the budget
-/// resets. A long session therefore survives any number of isolated
-/// timeouts, while a revoke loop is cut off after `max` quick attempts.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug)]
 struct ReenableLimiter {
@@ -137,8 +101,6 @@ impl ReenableLimiter {
         }
     }
 
-    /// Record a disable at `now`. Returns `Some(attempt)` (1-based, within
-    /// the current window) if the tap should be re-enabled, `None` to give up.
     fn on_disable(&mut self, now: Instant) -> Option<u32> {
         let quiet = self
             .last_disable
@@ -153,8 +115,6 @@ impl ReenableLimiter {
 }
 
 #[cfg(test)]
-// Tests compare click coordinates against exact integer-valued f64 literals
-// (e.g. 10.0) that are stored verbatim — exact equality is correct here.
 #[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
@@ -187,22 +147,18 @@ mod tests {
 
     #[test]
     fn tracker_bounds_queue_at_64_under_flood() {
-        // Backpressure guard: a flood of clicks must not grow the queue without
-        // bound — only the most recent 64 are retained.
         let t = ClickTracker::new();
         for i in 0..500 {
             t.add(i as f64, 0.0, false);
         }
         let r = t.recent(u64::MAX);
         assert_eq!(r.len(), 64, "queue must be capped at 64 entries");
-        // The retained window must be the newest clicks (x = 436..=499).
         assert_eq!(r.first().unwrap().x, 436.0);
         assert_eq!(r.last().unwrap().x, 499.0);
     }
 
     #[test]
     fn tracker_recent_zero_age_excludes_past_clicks() {
-        // A 0ms age window means a click added a moment ago is already stale.
         let t = ClickTracker::new();
         t.add(1.0, 1.0, false);
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -214,8 +170,6 @@ mod tests {
 
     #[test]
     fn tracker_recent_into_reuses_and_clears_buffer() {
-        // recent_into must clear the caller's buffer first so stale entries
-        // from a previous frame don't accumulate on the recording hot loop.
         let t = ClickTracker::new();
         t.add(7.0, 8.0, false);
         let mut buf = vec![ClickEvent {
@@ -239,15 +193,12 @@ mod tests {
                 Some(i as u32)
             );
         }
-        // Sixth disable within the burst (permission revoked loop) → give up.
         assert_eq!(l.on_disable(t0 + Duration::from_millis(100)), None);
         assert_eq!(l.on_disable(t0 + Duration::from_secs(30)), None);
     }
 
     #[test]
     fn reenable_limiter_resets_after_quiet_window() {
-        // Isolated transient timeouts spread over a long session must never
-        // exhaust the budget.
         let mut l = ReenableLimiter::new(5, Duration::from_secs(60));
         let t0 = Instant::now();
         for i in 0..50u64 {
@@ -257,19 +208,14 @@ mod tests {
 
     #[test]
     fn reenable_limiter_window_is_measured_from_last_disable() {
-        // Disables every 59s keep the burst alive (each is within the window
-        // of the previous one), so the cap still applies.
         let mut l = ReenableLimiter::new(2, Duration::from_secs(60));
         let t0 = Instant::now();
         assert_eq!(l.on_disable(t0), Some(1));
         assert_eq!(l.on_disable(t0 + Duration::from_secs(59)), Some(2));
         assert_eq!(l.on_disable(t0 + Duration::from_secs(118)), None);
-        // Then a quiet minute restores the budget.
         assert_eq!(l.on_disable(t0 + Duration::from_secs(179)), Some(1));
     }
 
-    // Tap creation requires Input Monitoring permission and a live CGSession;
-    // skip in CI / sandbox by default.
     #[cfg(target_os = "macos")]
     #[ignore = "requires Input Monitoring permission and a live CGSession; not available in CI"]
     #[test]
@@ -289,7 +235,6 @@ mod macos_tap {
     use std::sync::mpsc;
     use std::sync::Arc;
 
-    // CGEventTap types
     type CFMachPortRef = *mut c_void;
     type CFRunLoopSourceRef = *mut c_void;
     type CFRunLoopRef = *mut c_void;
@@ -304,16 +249,9 @@ mod macos_tap {
     const KCG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
     const KCG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
     const KCG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
-    /// Emitted when CG disables our tap because our callback took too long
-    /// OR because Input Monitoring permission was revoked. Value: 0xFFFFFFFE.
     const KCG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
-    /// Emitted when the tap was disabled via `CGEventTapEnable(false)`.
     const KCG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
-    /// Re-enable at most this many times per burst of disables (see
-    /// [`ReenableLimiter`]) — otherwise we could spin forever on a permanently
-    /// revoked permission.
     const MAX_REENABLE_ATTEMPTS: u32 = 5;
-    /// A burst of disables ends after this long without another disable.
     const REENABLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
     #[repr(C)]
@@ -347,8 +285,6 @@ mod macos_tap {
         fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
         fn CFRunLoopRemoveSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
         fn CFMachPortInvalidate(port: CFMachPortRef);
-        // `seconds` is CFTimeInterval (f64); `return_after_source_handled` is
-        // a CF Boolean (unsigned char). Returns a CFRunLoopRunResult (SInt32).
         fn CFRunLoopRunInMode(
             mode: CFStringRef,
             seconds: f64,
@@ -363,15 +299,12 @@ mod macos_tap {
         static kCFRunLoopDefaultMode: CFStringRef;
     }
 
-    /// Wrapper to make CF pointers Send/Sync — we only use them to signal stop.
     #[derive(Copy, Clone)]
     struct SendableRunLoop(CFRunLoopRef);
     unsafe impl Send for SendableRunLoop {}
     unsafe impl Sync for SendableRunLoop {}
 
     pub struct MacOSClickTapHandle {
-        /// CFRetain'ed by the worker before publishing; released in Drop after
-        /// join, so CFRunLoopStop can never hit a deallocated run loop.
         run_loop: SendableRunLoop,
         stop: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
@@ -379,22 +312,13 @@ mod macos_tap {
 
     impl Drop for MacOSClickTapHandle {
         fn drop(&mut self) {
-            // Set the stop flag BEFORE CFRunLoopStop: if the worker hasn't
-            // entered its run-loop iteration yet, the stop call is a no-op,
-            // and only the flag guarantees the loop exits (the worker polls
-            // it between bounded CFRunLoopRunInMode calls).
             self.stop.store(true, std::sync::atomic::Ordering::Release);
             unsafe {
-                // Wake the thread's CFRunLoopRunInMode if it is running. The
-                // tap is disabled and released by the worker after its loop
-                // exits — touching it here would race the worker's CFRelease.
                 CFRunLoopStop(self.run_loop.0);
             }
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
-            // Balance the worker's CFRetain. Safe only after join: the worker
-            // no longer touches the run loop.
             unsafe { CFRelease(self.run_loop.0) };
         }
     }
@@ -402,12 +326,7 @@ mod macos_tap {
     struct CallbackData {
         tracker: ClickTracker,
         tap: std::sync::atomic::AtomicPtr<c_void>,
-        /// Only touched from the tap's callback (single run-loop thread); the
-        /// Mutex just satisfies `Sync` for the shared `Arc`.
         reenable: std::sync::Mutex<ReenableLimiter>,
-        /// Clone of the handle's stop flag — once set, teardown owns the tap
-        /// (the worker will disable and CFRelease it), so the callback must
-        /// not re-enable it.
         stop: Arc<std::sync::atomic::AtomicBool>,
     }
 
@@ -420,20 +339,13 @@ mod macos_tap {
         if user_info.is_null() {
             return event;
         }
-        // user_info is a *mut Arc<CallbackData>. We only want a borrow — never
-        // drop it here; the owning thread will drop it on teardown.
         let arc_ptr = user_info as *const Arc<CallbackData>;
         let data = ManuallyDrop::new(unsafe { std::ptr::read(arc_ptr) });
 
-        // Handle tap-disabled notifications. macOS disables a tap when our
-        // callback exceeds the time budget or when Input Monitoring permission
-        // is revoked mid-session; we have to explicitly re-enable it.
         if event_type == KCG_EVENT_TAP_DISABLED_BY_TIMEOUT
             || event_type == KCG_EVENT_TAP_DISABLED_BY_USER_INPUT
         {
             if data.stop.load(std::sync::atomic::Ordering::Acquire) {
-                // Teardown in progress — don't re-enable a tap the worker is
-                // about to disable and release.
                 return event;
             }
             let tap = data.tap.load(std::sync::atomic::Ordering::SeqCst);
@@ -463,22 +375,12 @@ mod macos_tap {
             return event;
         }
 
-        // NOTE: the re-enable budget is time-windowed, NOT reset by healthy
-        // clicks. Resetting on a click would let a permanently-denied
-        // permission loop forever (revoke → re-enable → disabled again →
-        // click → reset → ...). Instead the budget only refills after
-        // REENABLE_WINDOW passes with no disable at all, so isolated transient
-        // timeouts over a long session never exhaust it, while a revoke loop
-        // (disables arriving back-to-back) is cut off after
-        // MAX_REENABLE_ATTEMPTS. Once we give up the tap stays disabled and
-        // the tracker goes quiet until the next `start`.
         let loc = CGEventGetLocation(event);
         let right_click = event_type == KCG_EVENT_RIGHT_MOUSE_DOWN;
         data.tracker.add(loc.x, loc.y, right_click);
         event
     }
 
-    /// Result of the tap-creation step, sent from the worker thread back to `start`.
     enum SetupResult {
         Ok { run_loop: SendableRunLoop },
         Err,
@@ -490,11 +392,6 @@ mod macos_tap {
         let stop_worker = Arc::clone(&stop);
 
         let thread = std::thread::spawn(move || {
-            // Additionally listen for tap-disabled events so we can re-enable
-            // on timeout / revoked permission. CGEventMask is a bit field of
-            // CGEventType values; both disable codes are > 63 so we can't OR
-            // them into the mask, but CG delivers them unconditionally when
-            // they fire on our tap.
             let mask: CGEventMask =
                 (1u64 << KCG_EVENT_LEFT_MOUSE_DOWN) | (1u64 << KCG_EVENT_RIGHT_MOUSE_DOWN);
 
@@ -507,8 +404,6 @@ mod macos_tap {
                 )),
                 stop: Arc::clone(&stop_worker),
             });
-            // Heap-allocate a copy of the Arc that the C callback will borrow.
-            // We own this raw pointer on this thread and free it after CFRunLoopRun returns.
             let data_raw: *mut Arc<CallbackData> = Box::into_raw(Box::new(Arc::clone(&data)));
 
             let tap = unsafe {
@@ -526,7 +421,6 @@ mod macos_tap {
                 tracing::error!(
                     "[clicks] CGEventTapCreate failed — Input Monitoring permission required"
                 );
-                // Free the raw Arc pointer we created.
                 unsafe {
                     let _ = Box::from_raw(data_raw);
                 }
@@ -534,18 +428,12 @@ mod macos_tap {
                 return;
             }
 
-            // Publish the tap pointer BEFORE wiring the run loop source and
-            // enabling the tap. If CG dispatches a disable-notification the
-            // instant the source is added, the callback must be able to find
-            // the tap to re-enable it.
             data.tap.store(tap, std::sync::atomic::Ordering::SeqCst);
 
             let source = unsafe { CFMachPortCreateRunLoopSource(ptr::null(), tap, 0) };
             if source.is_null() {
                 tracing::error!("[clicks] CFMachPortCreateRunLoopSource failed");
                 unsafe {
-                    // The tap was never enabled or attached; invalidate so CG
-                    // drops it, then release and free the callback data.
                     data.tap
                         .store(ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
                     CFMachPortInvalidate(tap);
@@ -559,25 +447,13 @@ mod macos_tap {
             unsafe {
                 CFRunLoopAddSource(current_rl, source, kCFRunLoopCommonModes);
                 CGEventTapEnable(tap, true);
-                // Retain the run loop for the handle BEFORE publishing it:
-                // CFRunLoopGetCurrent's loop is torn down when this thread
-                // exits, and Drop must still be able to CFRunLoopStop it
-                // safely. Drop releases this retain after join.
                 CFRetain(current_rl);
             }
 
-            // Signal to start() that the tap is live.
             let _ = tx.send(SetupResult::Ok {
                 run_loop: SendableRunLoop(current_rl),
             });
 
-            // Run the loop in bounded slices, checking the stop flag between
-            // them. A single CFRunLoopRun() would race teardown: if Drop runs
-            // in the window between the SetupResult send above and the loop
-            // actually starting, its CFRunLoopStop hits a not-yet-running loop
-            // (a no-op) and CFRunLoopRun would then block forever, deadlocking
-            // Drop's join(). The flag closes that window; CFRunLoopStop still
-            // wakes an in-flight CFRunLoopRunInMode immediately.
             while !stop_worker.load(std::sync::atomic::Ordering::Acquire) {
                 unsafe {
                     CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 1);
@@ -585,26 +461,17 @@ mod macos_tap {
             }
 
             unsafe {
-                // Cleanup — the stop flag was set by the handle's Drop. The
-                // tap is disabled HERE (not in Drop) so the tap pointer never
-                // crosses threads at teardown: only this thread ever touches
-                // it once the stop flag is up.
                 CGEventTapEnable(tap, false);
-                // Detach from the run loop and invalidate the port before
-                // releasing, so no further callback can be scheduled against
-                // `data_raw` once it is freed below.
                 CFRunLoopRemoveSource(current_rl, source, kCFRunLoopCommonModes);
                 CFMachPortInvalidate(tap);
                 CFRelease(source);
                 CFRelease(tap);
-                // Free the raw Arc last, so any callback in-flight has already returned.
                 let _ = Box::from_raw(data_raw);
             }
 
             drop(data);
         });
 
-        // Block until the worker thread either reports the tap is live, or fails.
         if let Ok(SetupResult::Ok { run_loop }) = rx.recv() {
             Some(MacOSClickTapHandle {
                 run_loop,
@@ -612,7 +479,6 @@ mod macos_tap {
                 thread: Some(thread),
             })
         } else {
-            // Worker thread failed or channel dropped — join it so we don't leak.
             let _ = thread.join();
             None
         }

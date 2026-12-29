@@ -14,7 +14,6 @@ pub enum FormatError {
     Unsupported(String),
 }
 
-/// Encode an RgbaImage to bytes in the given format.
 pub fn encode_image(
     image: &RgbaImage,
     format: CaptureFormat,
@@ -22,17 +21,10 @@ pub fn encode_image(
 ) -> Result<Vec<u8>, FormatError> {
     let quality = quality.clamp(1, 100);
     let (w, h) = (image.width() as usize, image.height() as usize);
-    // Initial capacity for the compressed PNG output. Screen content
-    // usually compresses far below raw size, so reserving the full w*h*4
-    // (~33 MB at 4K) wastes memory; ~1 byte/pixel avoids most regrowth.
     let compressed_capacity = w * h;
 
     match format {
         CaptureFormat::Png => {
-            // NOTE: PNG deflate (via the `png` crate) is single-threaded and
-            // cannot be parallelized without swapping the encoder, which would
-            // change output bytes and is out of scope here. The `image` rayon
-            // feature accelerates other codecs (e.g. JPEG) but not PNG deflate.
             let mut buf = Cursor::new(Vec::with_capacity(compressed_capacity));
             image
                 .write_to(&mut buf, image::ImageFormat::Png)
@@ -40,14 +32,6 @@ pub fn encode_image(
             Ok(buf.into_inner())
         }
         CaptureFormat::Jpg => {
-            // JPEG has no alpha channel; warn once if the image has any
-            // non-opaque pixel so the user knows the alpha was dropped.
-            // Sample the corners + center first as a fast path; full scan
-            // only if those look opaque but we want to be sure for arbitrary
-            // sizes — the cost is dominated by the encode anyway.
-            // Scan the alpha bytes (every 4th byte of the packed RGBA slice).
-            // Parallelized for large frames so the pre-encode pass doesn't add
-            // a serial walk over the full 4K buffer.
             let alpha_src = image.as_raw();
             let has_transparency = if w * h >= 256 * 256 {
                 use rayon::prelude::*;
@@ -63,16 +47,9 @@ pub fn encode_image(
                 );
             }
 
-            // Convert RGBA to RGB without cloning into DynamicImage. Rather than
-            // pushing 3 bytes per pixel through the pixels() iterator (which
-            // bounds-checks and reallocs), copy directly from the raw RGBA slice
-            // into an exactly-sized, uninitialized buffer in 4->3 byte chunks.
-            // For large frames (4K) the work is split across rayon threads.
-            let src = image.as_raw(); // &[u8], len == w*h*4, packed RGBA
+            let src = image.as_raw();
             let mut rgb_buf = vec![0u8; w * h * 3];
 
-            // Below this many pixels the rayon dispatch overhead outweighs the
-            // copy; do it inline on the calling thread.
             const PAR_THRESHOLD: usize = 256 * 256;
             if w * h >= PAR_THRESHOLD {
                 use rayon::prelude::*;
@@ -107,12 +84,6 @@ pub fn encode_image(
     }
 }
 
-/// Save an RgbaImage to a file path. Creates parent directories if needed.
-///
-/// The write is atomic: bytes go to a hidden temp sibling which is then
-/// renamed over `path`, so a crash or full disk never leaves a truncated
-/// image behind. An existing file at `path` is replaced (the app layer picks
-/// unique names).
 pub fn save_image(
     image: &RgbaImage,
     path: &Path,
@@ -127,8 +98,6 @@ pub fn save_image(
     Ok(())
 }
 
-/// Write `bytes` to `path` via a unique temp file in the same directory +
-/// rename (atomic on the same filesystem). The temp file is removed on error.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -146,7 +115,6 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_file_name(tmp_name);
 
     let result = (|| {
-        // create_new: never clobber another writer's temp file.
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -211,7 +179,6 @@ mod tests {
     #[test]
     fn write_atomic_failure_cleans_up_temp() {
         let tmp = tempfile::tempdir().unwrap();
-        // Target is a non-empty directory, so the rename must fail.
         let target = tmp.path().join("dir");
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("child"), b"x").unwrap();
@@ -251,8 +218,6 @@ mod tests {
 
     #[test]
     fn encode_odd_dimension_jpg_succeeds() {
-        // JPEG/RGB packing walks pixels manually; an odd width (3x1) exercises
-        // the non-even path that the recorder pipeline normally crops away.
         let img = RgbaImage::from_pixel(3, 1, image::Rgba([10, 20, 30, 255]));
         let bytes = encode_image(&img, CaptureFormat::Jpg, 80).unwrap();
         assert_eq!(&bytes[0..2], &[0xFF, 0xD8]);
@@ -260,8 +225,6 @@ mod tests {
 
     #[test]
     fn encode_zero_width_image_errors_not_panics() {
-        // A zero-sized frame must surface an EncodeFailed error rather than
-        // panic or emit a bogus file. RgbaImage permits 0xN buffers.
         let img = RgbaImage::new(0, 10);
         let result = encode_image(&img, CaptureFormat::Png, 90);
         assert!(matches!(result, Err(FormatError::EncodeFailed(_))));
@@ -276,7 +239,6 @@ mod tests {
 
     #[test]
     fn encode_quality_zero_clamps_and_succeeds() {
-        // quality is clamped to [1,100]; 0 must not divide-by-zero or reject.
         let img = RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 255]));
         let bytes = encode_image(&img, CaptureFormat::Jpg, 0).unwrap();
         assert_eq!(&bytes[0..2], &[0xFF, 0xD8]);
@@ -291,9 +253,6 @@ mod tests {
 
     #[test]
     fn encode_jpg_large_image_roundtrips_dimensions_and_color() {
-        // Exercise the parallel RGBA->RGB chunked-copy path (>= 256*256 px) and
-        // verify the produced JPEG decodes back to the right dimensions and an
-        // approximately correct color (JPEG is lossy, so allow a small delta).
         let (w, h) = (300u32, 300u32);
         let img = RgbaImage::from_pixel(w, h, image::Rgba([200, 100, 50, 255]));
         let bytes = encode_image(&img, CaptureFormat::Jpg, 95).unwrap();
@@ -310,8 +269,6 @@ mod tests {
 
     #[test]
     fn encode_jpg_drops_alpha_without_error() {
-        // A semi-transparent source still encodes (alpha is flattened, with a
-        // warning logged); the JPEG magic must be intact.
         let img = RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 0]));
         let bytes = encode_image(&img, CaptureFormat::Jpg, 90).unwrap();
         assert_eq!(&bytes[0..2], &[0xFF, 0xD8]);
