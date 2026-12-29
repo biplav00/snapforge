@@ -4,7 +4,7 @@ Rust code has no comments, so the reasons behind the odd parts are here.
 
 ## Windows (`app/src/windows`)
 
-- `snapforge --history` and `snapforge --preferences` open the windows until the menu bar icon exists.
+- `snapforge --history` and `snapforge --preferences` open the windows at launch, for testing.
 - `Frame` is the shared window. It handles Tab and Cmd+W, and takes the keyboard when the focused control disappears, because GPUI would otherwise send keys nowhere.
 - Cmd+W and the close button both ask `Content::may_close`, so unsaved settings are never lost silently.
 
@@ -14,15 +14,14 @@ Rust code has no comments, so the reasons behind the odd parts are here.
 - Load, copy, remove and clear run one after another, so an old load can't bring back a removed item. Closing the window lets the waiting jobs finish.
 - Thumbnails are written after the screenshot is saved. For pictures under 10 seconds old, the window looks again every second.
 - Card ids use the file path, so a refresh in the middle of a click can't act on another file.
-- "Take a screenshot" closes the window and waits 150 ms, so it is not in the picture.
+- "Take a screenshot" closes the window and waits 200 ms, so it is not in the picture.
 - Thumbnails are drawn 1 px larger and clipped, because GPUI leaves a dark line at the edge.
-- The shortcut in the empty state is fixed text. Change it when the shortcut can be changed.
 
 ## Preferences
 
 - Save reads the file again and writes only what was changed here, so other keys and newer values survive.
 - Shortcuts are checked for clashes across all groups, because an "Anywhere" shortcut also works while drawing.
-- Saved but without effect until their features exist: recording options, Show notification, Remember last region and the "Anywhere" shortcuts.
+- Saved but without effect until their features exist: recording options, Remember last region and the Record shortcut.
 
 ## Log (`app/src/logs.rs`)
 

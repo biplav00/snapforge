@@ -10,7 +10,7 @@ Rust code has no comments, so the reasons behind the odd parts are here.
 - GPUI lists mirrored displays and the capture crate does not. They are filtered out so both use the same display order.
 - GPUI sets the cursor only for the window with the keyboard. Moving onto another display activates that window.
 - `inactive_frame_interval: None` stops GPUI from limiting windows without the keyboard to 30 fps.
-- `Ctrl+Alt+S` is fixed until settings are connected (step 3 of the migration plan).
+- Capture fullscreen opens the same overlay with the whole display under the pointer selected, so it can be drawn on before saving. The Qt app did the same.
 
 ## Bar and text box (`app/src/overlay`)
 
@@ -26,7 +26,7 @@ Rust code has no comments, so the reasons behind the odd parts are here.
 Run these with a throwaway `HOME` whose settings have auto-copy off. A save during the test replaces the clipboard otherwise.
 
 
-- `snapforge --capture` opens the overlay at launch.
+- `snapforge --capture` and `snapforge --fullscreen` open the overlay at launch.
 - `SNAPFORGE_TEST_CLOSE_MS=<ms>` closes it by itself.
 - `SNAPFORGE_TEST_DRAG=1` runs a scripted drag and prints frame times.
 
