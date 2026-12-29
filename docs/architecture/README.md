@@ -27,6 +27,7 @@ crates/storage  snapforge-storage config, history, clipboard
 | [menu-shortcuts-notices.md](menu-shortcuts-notices.md) | Reasons behind the menu bar icon, shortcuts and notifications |
 | [platform-macos.md](platform-macos.md) | ScreenCaptureKit, CGEventTap, TCC perms, plist keys |
 | [recording-pipeline.md](recording-pipeline.md) | Recording end-to-end: config → capture → ffmpeg → file |
+| [packaging-macos.md](packaging-macos.md) | Building the app and DMG, our own ffmpeg, licences |
 | [future-direction.md](future-direction.md) | Boundary rules and what not to do |
 
 ## Invariants worth knowing before changing anything

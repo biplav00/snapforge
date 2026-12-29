@@ -23,5 +23,7 @@ Map of the code. Update when adding or removing modules.
 | `assets/icons/png/` | PNG icons at single sizes |
 | `packaging/macos/Info.plist.in` | Info.plist template: `LSUIElement` (accessory app) and the permission usage strings |
 | `packaging/macos/build_iconset.py` | Generates the iconset PNGs |
-| `packaging/macos/*.sh` | DMG, ffmpeg bundling and licence collection. Still for the Qt bundle |
-| `packaging/ci/` | Versioning and changelog scripts, with tests |
+| `packaging/macos/*.sh` | App, DMG, our own ffmpeg and licences. See [packaging-macos.md](packaging-macos.md) |
+| `packaging/build_ffmpeg.sh` | Builds the small ffmpeg for macOS and Windows |
+| `packaging/windows/` | Windows installer |
+| `packaging/ci/` | The checks a pull request must pass |

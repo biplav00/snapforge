@@ -17,7 +17,7 @@ system frameworks + ffmpeg child process
 ## Processes and threads
 
 - **One app process.**
-- **ffmpeg = child process** spawned by `snapforge-encode::record::ffmpeg`. Frames are piped over stdin.
+- **ffmpeg = child process** spawned by `snapforge-encode::record::ffmpeg`. Frames are piped over stdin. The released app carries its own small build, see [packaging-macos.md](packaging-macos.md).
 - **Capture worker = dedicated thread** inside the encode-layer `RecordingHandle`. It pulls frames and writes them to ffmpeg's stdin.
 - **Click event tap = dedicated CFRunLoop thread** (`snapforge-capture::clicks`), polled by the encoder every frame.
 

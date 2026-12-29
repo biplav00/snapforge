@@ -1,6 +1,9 @@
 # Rust
 /target
 
+# Packaging output
+/dist
+
 # macOS
 .DS_Store
 *.swp
