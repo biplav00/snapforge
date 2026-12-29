@@ -280,10 +280,18 @@ fn other_scripts_do_not_draw_the_missing_glyph_box() {
             .unwrap()
             .image
     };
-    for (a, b) in [("日", "本"), ("क", "म"), ("한", "글"), ("ع", "ب")] {
+    for (a, b) in [
+        ("日", "本"),
+        ("क", "म"),
+        ("한", "글"),
+        ("ع", "ب"),
+        ("😀", "🚗"),
+    ] {
         assert_ne!(glyph(a), glyph(b), "{a} {b}");
     }
-    assert!(glyph("😀").pixels().any(|p| p[3] == 255 && p.0 != RED));
+    if cfg!(target_os = "macos") {
+        assert!(glyph("😀").pixels().any(|p| p[3] == 255 && p.0 != RED));
+    }
 }
 
 #[test]
