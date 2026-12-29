@@ -1,0 +1,107 @@
+name: Release
+
+# Every push to main opens or updates the release PR. Merging that PR tags vX.Y.Z and creates the release;
+# the build job then attaches the files. It lives here because tags pushed with the workflow token start no workflows.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.rp.outputs.release_created }}
+      tag: ${{ steps.rp.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: rp
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    needs: release-please
+    # always(): release-please is skipped on manual runs, which would otherwise skip this job too.
+    if: always() && (needs.release-please.outputs.created == 'true' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            build: packaging/macos/build_dmg.sh
+          - os: windows-latest
+            build: packaging/windows/build.sh
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag || github.ref }}
+
+      # GPUI needs the newest stable Rust.
+      - run: rustup update stable && rustup default stable
+
+      - name: Check
+        shell: bash
+        run: packaging/ci/check.sh
+
+      # Compiles ffmpeg.exe.
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: MINGW64
+          install: base-devel mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm
+
+      - name: Build the installer
+        shell: bash
+        run: ${{ matrix.build }}
+
+      - name: Keep a manual build as a run artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: Snapforge-${{ runner.os }}
+          path: dist/Snapforge-*
+          if-no-files-found: error
+
+      - name: Attach the build to the release
+        if: needs.release-please.outputs.created == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag }}
+        run: gh release upload "$TAG" dist/Snapforge-* --clobber
+
+  # The public biplav00/releases keeps only the newest version of each app.
+  # Secret: RELEASES_TOKEN (fine-grained, contents: write on biplav00/releases only).
+  publish:
+    needs: [release-please, build]
+    if: always() && needs.build.result == 'success' && needs.release-please.outputs.created == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish in the public releases repo
+        env:
+          SOURCE_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GH_REPO: biplav00/releases
+          APP: snapforge
+          TAG: ${{ needs.release-please.outputs.tag }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::Secret RELEASES_TOKEN is missing"; exit 1; }
+          GH_TOKEN="$SOURCE_TOKEN" gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir files
+          title="Snapforge ${TAG#v}"
+          if ! gh release view "$APP" >/dev/null 2>&1; then
+            gh release create "$APP" files/* --latest=false --title "$title" --notes "Latest build of Snapforge."
+            exit 0
+          fi
+          # The new files go up before the old ones are removed, so there is always one to download.
+          gh release upload "$APP" files/* --clobber
+          gh release edit "$APP" --title "$title"
+          gh release view "$APP" --json assets -q '.assets[].name' | while read -r old; do
+            [ -e "files/$old" ] || gh release delete-asset "$APP" "$old" --yes
+          done

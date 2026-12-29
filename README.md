@@ -45,6 +45,14 @@ You need the latest stable [Rust](https://rustup.rs/) (GPUI only supports that) 
 cargo build --release -p snapforge
 ```
 
+To build the macOS app and DMG into `dist/` (Apple silicon, no Homebrew needed):
+
+```bash
+packaging/macos/build_dmg.sh
+```
+
+More in [macOS packaging](docs/architecture/packaging-macos.md).
+
 ## Layout
 
 | Path | Contents |
@@ -52,49 +60,28 @@ cargo build --release -p snapforge
 | `app/` | The GPUI app (package and binary `snapforge`) |
 | `crates/` | `domain`, `capture`, `encode`, `storage`, `core` (use cases), `draw` (annotation drawing) |
 | `assets/icons/` | App and menu-bar icons |
-| `packaging/` | Release scripts and macOS packaging |
+| `packaging/` | Checks, and macOS and Windows packaging |
 
 More in [docs/architecture](docs/architecture/README.md).
 
 ## Development
 
 ```bash
-cargo build              # build the workspace
-cargo test               # run tests
-cargo clippy --workspace # lint
-cargo fmt --all          # format
-packaging/ci/no-comments.py  # fail on comments in Rust code, except // SAFETY: notes
-packaging/ci/tests/run.sh  # release versioning/changelog tests
+cargo build             # build the workspace
+packaging/ci/check.sh   # everything a pull request must pass: comments, format, lint, tests
 ```
 
-### Branch model
+Rust code has no comments except `// SAFETY:` notes. Reasons go in [docs/architecture](docs/architecture/README.md).
 
-- `main` is the default branch. All changes land there through a pull request.
-- `production` is the release branch and only receives merges from `main`.
+### Releases
 
-### Versioning
-
-Versions follow [Semantic Versioning](https://semver.org/). The version is set once, under `[workspace.package]` in the root `Cargo.toml`. The next version is computed from the highest `vX.Y.Z` tag and the conventional commits since that tag:
-
-- a breaking change (`type!:`, `type(scope)!:`, or a `BREAKING CHANGE:` footer) bumps the major version;
-- a `feat:` commit bumps the minor version;
-- everything else bumps the patch version.
-
-Add `[release:major]`, `[release:minor]`, or `[release:patch]` to any commit subject to force the bump for that release. Preview the next version locally with:
-
-```bash
-packaging/ci/next-version.sh
-```
-
-### CI and releases
-
-There are no GitHub workflows on this branch. They will be written again for the GPUI app, so run the checks above by hand until then. The version and changelog scripts are kept in `packaging/ci/`.
+- Every pull request is checked on macOS and Windows. Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+- Every push to `main` opens or updates a release pull request with the next version and the changelog. Merging it is the only step of a release: it tags the version, builds the macOS DMG and the Windows installer, attaches them to the GitHub release and copies them to [biplav00/releases](https://github.com/biplav00/releases).
+- To get test builds without releasing, run the Release workflow by hand.
 
 ## Third-party licences
 
-Released (Qt) apps bundle FFmpeg (GPL) and Qt (LGPLv3). Their licence texts and a written offer for the source ship inside the app, in `Snapforge.app/Contents/Resources/Licenses/`.
-
-The scripts in `packaging/macos/` that collect these still expect the Qt bundle and are replaced in step 6 of the migration plan.
+The app bundles its own FFmpeg with x264 (GPL-2.0-or-later), Lucide icons (ISC), the Geist font (OFL 1.1) and Rust crates. The licence texts and a written offer for the FFmpeg source ship inside the app, in `Snapforge.app/Contents/Resources/Licenses/`. See [the notices](packaging/macos/THIRD_PARTY_NOTICES.md). The released Qt app also bundles Qt (LGPLv3).
 
 ## License
 
