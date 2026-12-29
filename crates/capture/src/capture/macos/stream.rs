@@ -6,6 +6,7 @@ use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass};
+use objc2_core_foundation::CGRect;
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
     kCVPixelFormatType_32BGRA, CVPixelBuffer, CVPixelBufferGetBaseAddress,
@@ -21,9 +22,9 @@ use objc2_screen_capture_kit::{
 
 use super::{
     display_filter, display_id_for_index, ensure_sck_screenshot_available, sc_display_for_id,
-    srgb_color_space_name, CGDisplayIsOnline, RawFrame, SCK_CONTENT_TIMEOUT,
+    srgb_color_space_name, CGDisplayIsOnline, SCK_CONTENT_TIMEOUT,
 };
-use crate::capture::CaptureError;
+use crate::capture::{CaptureError, RawFrame};
 
 const STREAM_START_TIMEOUT: Duration = Duration::from_secs(5);
 const STREAM_STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -311,6 +312,7 @@ pub struct StreamCapture {
 impl StreamCapture {
     pub fn start(
         display: usize,
+        source: Option<CGRect>,
         out_w: u32,
         out_h: u32,
         fps: u32,
@@ -324,6 +326,10 @@ impl StreamCapture {
         let sc_display = sc_display_for_id(display, display_id, SCK_CONTENT_TIMEOUT)?;
         let filter = display_filter(&sc_display);
         let config = stream_config(out_w, out_h, fps, shows_cursor);
+        if let Some(rect) = source {
+            // SAFETY: plain property setter on a configuration nobody else holds.
+            unsafe { config.setSourceRect(rect) };
+        }
 
         let shared = Arc::new(Shared::default());
         let output = StreamOutput::new(Arc::clone(&shared));
@@ -605,7 +611,7 @@ mod tests {
 
     #[test]
     fn stream_start_invalid_display_errors() {
-        assert!(StreamCapture::start(99, 640, 360, 30, true).is_err());
+        assert!(StreamCapture::start(99, None, 640, 360, 30, true).is_err());
     }
 
     #[test]
@@ -614,7 +620,7 @@ mod tests {
             eprintln!("skipping: no Screen Recording permission");
             return;
         }
-        let Ok(mut s) = StreamCapture::start(0, 640, 360, 30, false) else {
+        let Ok(mut s) = StreamCapture::start(0, None, 640, 360, 30, false) else {
             eprintln!("skipping: SCStream could not start");
             return;
         };

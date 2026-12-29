@@ -4,6 +4,12 @@ pub mod macos;
 #[cfg(not(target_os = "macos"))]
 pub mod xcap_impl;
 
+#[cfg(windows)]
+pub mod windows;
+
+#[cfg(any(windows, test))]
+mod overlap;
+
 use image::RgbaImage;
 use snapforge_domain::Rect;
 use thiserror::Error;
@@ -18,7 +24,32 @@ pub enum CaptureError {
     ImageDataFailed,
 }
 
-pub(crate) fn clip_region_to_frame(
+pub struct RawFrame {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn scaled_even_size(
+    native_w: usize,
+    native_h: usize,
+    max_dimension: Option<u32>,
+) -> (u32, u32) {
+    let (w, h) = match max_dimension {
+        Some(_) if native_w == 0 || native_h == 0 => (0, 0),
+        Some(max_dim) => {
+            let scale = (f64::from(max_dim) / native_w.max(native_h) as f64).min(1.0);
+            (
+                (native_w as f64 * scale) as usize,
+                (native_h as f64 * scale) as usize,
+            )
+        }
+        None => (native_w, native_h),
+    };
+    ((w & !1) as u32, (h & !1) as u32)
+}
+
+pub fn clip_region_to_frame(
     region: Rect,
     frame_w: u32,
     frame_h: u32,
@@ -84,7 +115,10 @@ pub fn request_permission() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{CaptureContext, RawFrame, RecordingSource, StreamCapture};
+pub use macos::{CaptureContext, RecordingSource, StreamCapture};
+
+#[cfg(windows)]
+pub use self::windows::RecordingSource;
 
 pub fn display_scale_factor() -> f64 {
     #[cfg(target_os = "macos")]
@@ -93,7 +127,7 @@ pub fn display_scale_factor() -> f64 {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        1.0
+        xcap_impl::primary_display_scale_factor()
     }
 }
 
@@ -228,6 +262,19 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn scaled_even_size_native_masks_odd() {
+        assert_eq!(scaled_even_size(1921, 1081, None), (1920, 1080));
+    }
+
+    #[test]
+    fn scaled_even_size_caps_longest_side_without_upscaling() {
+        assert_eq!(scaled_even_size(3840, 2160, Some(1920)), (1920, 1080));
+        assert_eq!(scaled_even_size(2160, 3840, Some(1920)), (1080, 1920));
+        assert_eq!(scaled_even_size(1280, 720, Some(100_000)), (1280, 720));
+        assert_eq!(scaled_even_size(0, 720, Some(640)), (0, 0));
     }
 
     #[test]

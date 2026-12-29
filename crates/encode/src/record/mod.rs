@@ -2,12 +2,14 @@ pub mod ffmpeg;
 
 use snapforge_domain::Rect;
 use snapforge_storage::config::{RecordingFormat, RecordingQuality};
+use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::process::Command;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RecordError {
-    #[error("ffmpeg not found — rebuild the app (packaging/macos/bundle-ffmpeg.sh runs automatically) or install ffmpeg on PATH")]
+    #[error("ffmpeg not found — install Snapforge again or put ffmpeg on PATH")]
     FfmpegNotFound,
     #[error("ffmpeg failed to start: {0}")]
     FfmpegSpawnFailed(String),
@@ -45,26 +47,38 @@ pub fn find_ffmpeg(provided_path: Option<&PathBuf>) -> Result<PathBuf, RecordErr
         }
     }
 
-    let check_cmd = if cfg!(target_os = "windows") {
-        "where"
-    } else {
-        "which"
-    };
-    if let Ok(output) = std::process::Command::new(check_cmd).arg("ffmpeg").output() {
-        if output.status.success() {
-            let path_str = String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if !path_str.is_empty() {
-                return Ok(PathBuf::from(path_str));
-            }
-        }
-    }
+    find_on_path().ok_or(RecordError::FfmpegNotFound)
+}
 
-    Err(RecordError::FfmpegNotFound)
+#[cfg(windows)]
+fn find_on_path() -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("ffmpeg.exe"))
+        .find(|path| path.is_file())
+}
+
+#[cfg(not(windows))]
+fn find_on_path() -> Option<PathBuf> {
+    let output = Command::new("which").arg("ffmpeg").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let path = stdout.lines().next().unwrap_or("").trim();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+fn background_command(program: impl AsRef<OsStr>) -> Command {
+    #[cfg_attr(not(windows), expect(unused_mut))]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 #[cfg(test)]

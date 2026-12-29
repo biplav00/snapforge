@@ -69,7 +69,7 @@ pub fn copy_image_to_clipboard_with_png(
     #[cfg(target_os = "windows")]
     {
         let _ = png;
-        return copy_png_to_clipboard_win(image);
+        copy_png_to_clipboard_win(image)
     }
 
     #[cfg(not(target_os = "windows"))]

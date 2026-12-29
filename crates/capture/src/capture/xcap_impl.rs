@@ -4,9 +4,7 @@ use snapforge_domain::Rect;
 use super::CaptureError;
 
 pub fn display_count() -> usize {
-    xcap::Monitor::all()
-        .map(|monitors| monitors.len())
-        .unwrap_or(0)
+    xcap::Monitor::all().map_or(0, |monitors| monitors.len())
 }
 
 pub fn display_at_point(x: i32, y: i32) -> Option<usize> {
@@ -21,12 +19,28 @@ pub fn display_at_point(x: i32, y: i32) -> Option<usize> {
     })
 }
 
+pub fn primary_display_scale_factor() -> f64 {
+    xcap::Monitor::all()
+        .ok()
+        .and_then(|monitors| {
+            let primary = monitors
+                .into_iter()
+                .find(|m| m.is_primary().unwrap_or(false))?;
+            primary.scale_factor().ok()
+        })
+        .map_or(1.0, f64::from)
+}
+
+pub(super) fn monitor(display: usize) -> Result<xcap::Monitor, CaptureError> {
+    xcap::Monitor::all()
+        .map_err(|_| CaptureError::CaptureFailed)?
+        .into_iter()
+        .nth(display)
+        .ok_or(CaptureError::NoDisplay(display))
+}
+
 pub fn capture_fullscreen(display: usize) -> Result<RgbaImage, CaptureError> {
-    let monitors = xcap::Monitor::all().map_err(|_| CaptureError::CaptureFailed)?;
-    let monitor = monitors
-        .get(display)
-        .ok_or(CaptureError::NoDisplay(display))?;
-    monitor
+    monitor(display)?
         .capture_image()
         .map_err(|_| CaptureError::CaptureFailed)
 }

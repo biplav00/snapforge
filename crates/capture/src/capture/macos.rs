@@ -5,7 +5,7 @@ use std::time::Duration;
 use image::RgbaImage;
 use objc2::rc::Retained;
 use objc2::AnyThread;
-use objc2_core_foundation::CFString;
+use objc2_core_foundation::{CFString, CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSOperatingSystemVersion, NSProcessInfo};
 use objc2_screen_capture_kit::{
     SCContentFilter, SCDisplay, SCScreenshotManager, SCShareableContent, SCStreamConfiguration,
@@ -15,7 +15,7 @@ use rayon::prelude::*;
 
 use snapforge_domain::Rect;
 
-use super::CaptureError;
+use super::{CaptureError, RawFrame};
 
 mod stream;
 pub use stream::StreamCapture;
@@ -162,21 +162,6 @@ fn display_pixel_size(display_id: u32) -> Result<(usize, usize), CaptureError> {
         return Err(CaptureError::CaptureFailed);
     }
     Ok((w as usize, h as usize))
-}
-
-fn scaled_even_size(native_w: usize, native_h: usize, max_dimension: Option<u32>) -> (u32, u32) {
-    let (w, h) = match max_dimension {
-        Some(_) if native_w == 0 || native_h == 0 => (0, 0),
-        Some(max_dim) => {
-            let scale = (f64::from(max_dim) / native_w.max(native_h) as f64).min(1.0);
-            (
-                (native_w as f64 * scale) as usize,
-                (native_h as f64 * scale) as usize,
-            )
-        }
-        None => (native_w, native_h),
-    };
-    ((w & !1) as u32, (h & !1) as u32)
 }
 
 static PERMISSION_DENIED_LATCH: AtomicBool = AtomicBool::new(false);
@@ -404,13 +389,17 @@ fn is_main_thread() -> bool {
     unsafe { pthread_main_np() != 0 }
 }
 
-pub fn compute_recording_output_size(
-    display: usize,
-    max_dimension: Option<u32>,
-) -> Result<(u32, u32), CaptureError> {
-    let display_id = display_id_for_index(display)?;
-    let (native_w, native_h) = display_pixel_size(display_id)?;
-    Ok(scaled_even_size(native_w, native_h, max_dimension))
+pub(crate) fn source_rect_points(region: Rect, pixels_per_point: f64) -> CGRect {
+    CGRect::new(
+        CGPoint::new(
+            f64::from(region.x) / pixels_per_point,
+            f64::from(region.y) / pixels_per_point,
+        ),
+        CGSize::new(
+            f64::from(region.width) / pixels_per_point,
+            f64::from(region.height) / pixels_per_point,
+        ),
+    )
 }
 
 fn capture_with_filter(
@@ -452,23 +441,23 @@ pub struct CaptureContext {
     pub output_height: u32,
 }
 
-pub struct RawFrame {
-    pub bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-}
-
 impl CaptureContext {
-    pub fn new(display: usize, max_dimension: Option<u32>) -> Result<Self, CaptureError> {
+    pub fn new(
+        display: usize,
+        source: Option<CGRect>,
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<Self, CaptureError> {
         ensure_sck_screenshot_available()?;
         let display_id = display_id_for_index(display)?;
         let sc_display = sc_display_for_id(display, display_id, SCK_CONTENT_TIMEOUT)?;
         let filter = display_filter(&sc_display);
 
-        let (native_w, native_h) = display_pixel_size(display_id)?;
-        let (out_w, out_h) = scaled_even_size(native_w, native_h, max_dimension);
-
         let config = screenshot_config(out_w as usize, out_h as usize, true);
+        if let Some(rect) = source {
+            // SAFETY: plain property setter on a configuration nobody else holds.
+            unsafe { config.setSourceRect(rect) };
+        }
 
         Ok(Self {
             filter,
@@ -512,18 +501,23 @@ fn start_with_fallback<T>(
 impl RecordingSource {
     pub fn start(
         display: usize,
-        max_dimension: Option<u32>,
+        region: Option<Rect>,
+        (out_w, out_h): (u32, u32),
         fps: u32,
     ) -> Result<Self, CaptureError> {
-        let (out_w, out_h) = compute_recording_output_size(display, max_dimension)?;
+        let pixels_per_point = display_scale_factor_for(display)?;
+        let source = region.map(|r| source_rect_points(r, pixels_per_point));
         start_with_fallback(
-            || StreamCapture::start(display, out_w, out_h, fps, true).map(Self::Stream),
-            || CaptureContext::new(display, max_dimension).map(Self::Screenshots),
+            || StreamCapture::start(display, source, out_w, out_h, fps, true).map(Self::Stream),
+            || CaptureContext::new(display, source, out_w, out_h).map(Self::Screenshots),
         )
     }
 
-    pub fn is_stream(&self) -> bool {
-        matches!(self, Self::Stream(_))
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Stream(_) => "SCStream",
+            Self::Screenshots(_) => "per-frame screenshots (fallback)",
+        }
     }
 
     pub fn next_frame(&mut self, f: impl FnOnce(&RawFrame)) -> Result<bool, CaptureError> {
@@ -851,19 +845,6 @@ mod tests {
     }
 
     #[test]
-    fn scaled_even_size_native_masks_odd() {
-        assert_eq!(scaled_even_size(1921, 1081, None), (1920, 1080));
-    }
-
-    #[test]
-    fn scaled_even_size_caps_longest_side_without_upscaling() {
-        assert_eq!(scaled_even_size(3840, 2160, Some(1920)), (1920, 1080));
-        assert_eq!(scaled_even_size(2160, 3840, Some(1920)), (1080, 1920));
-        assert_eq!(scaled_even_size(1280, 720, Some(100_000)), (1280, 720));
-        assert_eq!(scaled_even_size(0, 720, Some(640)), (0, 0));
-    }
-
-    #[test]
     fn bgra_layout_accepts_little_endian_alpha_first() {
         use objc2_core_graphics::{CGImageAlphaInfo as A, CGImageByteOrderInfo as O};
         assert_eq!(
@@ -958,7 +939,7 @@ mod tests {
     #[test]
     fn recording_source_invalid_display_errors() {
         assert!(matches!(
-            RecordingSource::start(99, Some(1920), 30),
+            RecordingSource::start(99, None, (1920, 1080), 30),
             Err(CaptureError::NoDisplay(99))
         ));
     }
@@ -1052,43 +1033,16 @@ mod tests {
     }
 
     #[test]
-    fn compute_output_size_invalid_display_errors() {
-        let result = compute_recording_output_size(99, Some(1920));
-        assert!(matches!(
-            result,
-            Err(CaptureError::NoDisplay(99) | CaptureError::CaptureFailed)
-        ));
-    }
-
-    #[test]
-    fn compute_output_size_native_dimensions_are_even() {
-        let Ok((w, h)) = compute_recording_output_size(0, None) else {
-            return;
+    fn region_pixels_become_display_points() {
+        let region = Rect {
+            x: 100,
+            y: 60,
+            width: 800,
+            height: 240,
         };
-        assert_eq!(w & 1, 0, "native width must be even, got {w}");
-        assert_eq!(h & 1, 0, "native height must be even, got {h}");
-    }
-
-    #[test]
-    fn compute_output_size_respects_max_dimension_cap() {
-        let cap = 640u32;
-        let Ok((w, h)) = compute_recording_output_size(0, Some(cap)) else {
-            return;
-        };
-        assert!(w <= cap, "width {w} exceeded cap {cap}");
-        assert!(h <= cap, "height {h} exceeded cap {cap}");
-        assert_eq!(w & 1, 0);
-        assert_eq!(h & 1, 0);
-    }
-
-    #[test]
-    fn compute_output_size_huge_cap_does_not_upscale() {
-        let Ok((capped_w, capped_h)) = compute_recording_output_size(0, Some(100_000)) else {
-            return;
-        };
-        let Ok((native_w, native_h)) = compute_recording_output_size(0, None) else {
-            return;
-        };
-        assert_eq!((capped_w, capped_h), (native_w, native_h));
+        assert_eq!(
+            source_rect_points(region, 2.0),
+            CGRect::new(CGPoint::new(50.0, 30.0), CGSize::new(400.0, 120.0))
+        );
     }
 }

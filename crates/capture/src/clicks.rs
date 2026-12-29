@@ -58,13 +58,21 @@ impl ClickTracker {
     }
 
     #[cfg(target_os = "macos")]
-    pub fn start_macos_tap(&self) -> Option<MacOSClickTapHandle> {
+    pub fn start(&self) -> Option<ClickTapHandle> {
         macos_tap::start(self.clone())
+    }
+
+    #[cfg(windows)]
+    pub fn start(&self) -> Option<ClickTapHandle> {
+        windows_hook::start(self.clone())
     }
 }
 
 #[cfg(target_os = "macos")]
-pub use macos_tap::MacOSClickTapHandle;
+pub use macos_tap::ClickTapHandle;
+
+#[cfg(windows)]
+pub use windows_hook::ClickTapHandle;
 
 #[cfg(target_os = "macos")]
 pub fn has_permission() -> bool {
@@ -236,7 +244,7 @@ mod tests {
     #[test]
     fn test_macos_tap_start_drop() {
         let t = ClickTracker::new();
-        let h = t.start_macos_tap();
+        let h = t.start();
         drop(h);
     }
 }
@@ -319,13 +327,13 @@ mod macos_tap {
     unsafe impl Send for SendableRunLoop {}
     unsafe impl Sync for SendableRunLoop {}
 
-    pub struct MacOSClickTapHandle {
+    pub struct ClickTapHandle {
         run_loop: SendableRunLoop,
         stop: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
 
-    impl Drop for MacOSClickTapHandle {
+    impl Drop for ClickTapHandle {
         fn drop(&mut self) {
             self.stop.store(true, std::sync::atomic::Ordering::Release);
             unsafe {
@@ -401,7 +409,7 @@ mod macos_tap {
         Err,
     }
 
-    pub fn start(tracker: ClickTracker) -> Option<MacOSClickTapHandle> {
+    pub fn start(tracker: ClickTracker) -> Option<ClickTapHandle> {
         let (tx, rx) = mpsc::sync_channel::<SetupResult>(1);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_worker = Arc::clone(&stop);
@@ -488,7 +496,7 @@ mod macos_tap {
         });
 
         if let Ok(SetupResult::Ok { run_loop }) = rx.recv() {
-            Some(MacOSClickTapHandle {
+            Some(ClickTapHandle {
                 run_loop,
                 stop,
                 thread: Some(thread),
@@ -496,6 +504,113 @@ mod macos_tap {
         } else {
             let _ = thread.join();
             None
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows_hook {
+    use super::ClickTracker;
+    use std::cell::RefCell;
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
+    use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+        UnhookWindowsHookEx, HC_ACTION, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, WH_MOUSE_LL,
+        WM_LBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_USER,
+    };
+
+    thread_local! {
+        static TRACKER: RefCell<Option<ClickTracker>> = const { RefCell::new(None) };
+    }
+
+    pub struct ClickTapHandle {
+        thread_id: u32,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for ClickTapHandle {
+        fn drop(&mut self) {
+            let Some(thread) = self.thread.take() else {
+                return;
+            };
+            // SAFETY: the thread is not joined yet, so its id cannot belong to another thread,
+            // and it made its message queue before `start` returned. No pointers are passed.
+            let posted =
+                unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+            match posted {
+                Ok(()) => {
+                    let _ = thread.join();
+                }
+                Err(e) => tracing::error!("[clicks] could not stop the mouse hook: {e}"),
+            }
+        }
+    }
+
+    unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        let message = u32::try_from(wparam.0).unwrap_or_default();
+        if code.cast_unsigned() == HC_ACTION && matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+            // SAFETY: for HC_ACTION the system passes a valid MSLLHOOKSTRUCT for this call.
+            let point = unsafe { (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt };
+            TRACKER.with_borrow(|tracker| {
+                if let Some(tracker) = tracker {
+                    tracker.add(
+                        f64::from(point.x),
+                        f64::from(point.y),
+                        message == WM_RBUTTONDOWN,
+                    );
+                }
+            });
+        }
+        // SAFETY: the arguments are passed on unchanged, so the click reaches its target.
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    pub fn start(tracker: ClickTracker) -> Option<ClickTapHandle> {
+        let (ready, started) = mpsc::sync_channel::<windows::core::Result<u32>>(1);
+        let thread = std::thread::spawn(move || {
+            TRACKER.set(Some(tracker));
+            let mut message = MSG::default();
+            // SAFETY: `message` is a valid MSG. The call creates this thread's message queue.
+            let _ = unsafe { PeekMessageW(&raw mut message, None, WM_USER, WM_USER, PM_NOREMOVE) };
+            // SAFETY: a null name returns the handle of the running program, which holds
+            // `mouse_proc` and stays loaded.
+            let hook = unsafe { GetModuleHandleW(None) }.and_then(|module| {
+                // SAFETY: `mouse_proc` has the HOOKPROC signature and lives as long as the program.
+                unsafe {
+                    SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), Some(HINSTANCE(module.0)), 0)
+                }
+            });
+            let hook = match hook {
+                Ok(hook) => hook,
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+            // SAFETY: no arguments.
+            let _ = ready.send(Ok(unsafe { GetCurrentThreadId() }));
+            // SAFETY: `message` is a valid MSG. 0 means WM_QUIT and -1 an error; both end the loop.
+            while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {}
+            // SAFETY: `hook` came from SetWindowsHookExW and is removed only here.
+            if let Err(e) = unsafe { UnhookWindowsHookEx(hook) } {
+                tracing::error!("[clicks] could not remove the mouse hook: {e}");
+            }
+        });
+        match started.recv() {
+            Ok(Ok(thread_id)) => Some(ClickTapHandle {
+                thread_id,
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                tracing::error!("[clicks] could not install the mouse hook: {e}");
+                let _ = thread.join();
+                None
+            }
+            Err(_) => None,
         }
     }
 }
