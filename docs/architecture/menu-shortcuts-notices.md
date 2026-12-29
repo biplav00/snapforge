@@ -8,7 +8,7 @@ Rust code has no comments, so the reasons behind the odd parts are here.
 - While the overlay is open, everything except Quit is ignored. A window would open behind it.
 - A capture picked in the menu waits 200 ms, so the closing menu is not in the picture.
 - Quit asks first if Preferences has unsaved changes.
-- Record is greyed out and its shortcut is not taken from other apps until recording exists (`is_ready`).
+- While recording, the menu shows the time, Pause and Stop recording instead of the capture rows, and the icon turns red. The Record shortcut then stops.
 
 ## Shortcuts (`app/src/hotkeys.rs`)
 
