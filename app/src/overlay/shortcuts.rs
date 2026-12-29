@@ -21,6 +21,8 @@ pub enum Command {
     Save,
     Cancel,
     Quit,
+    Record,
+    WholeScreen,
 }
 
 #[derive(Debug, Clone, PartialEq)]

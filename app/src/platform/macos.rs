@@ -1,6 +1,9 @@
-use gpui::{AnyWindowHandle, AsyncApp, DisplayId, Pixels, Size};
-use objc2_app_kit::{NSView, NSWindowAnimationBehavior, NSWindowStyleMask};
-use objc2_core_graphics::{CGColorSpace, kCGColorSpaceSRGB};
+use gpui::{AnyWindowHandle, AsyncApp, Bounds, DisplayId, Pixels, Size, Window};
+use objc2::rc::Retained;
+use objc2_app_kit::{
+    NSView, NSWindow, NSWindowAnimationBehavior, NSWindowSharingType, NSWindowStyleMask,
+};
+use objc2_core_graphics::{CGColorSpace, CGDisplayBounds, CGMainDisplayID, kCGColorSpaceSRGB};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_quartz_core::CAMetalLayer;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -10,6 +13,51 @@ unsafe extern "C" {
 }
 
 const SCREEN_SAVER_LEVEL: isize = 1000;
+
+fn native_window(window: &Window) -> Option<Retained<NSWindow>> {
+    let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
+    else {
+        return None;
+    };
+    // SAFETY: GPUI's handle points at the live NSView of the window we were
+    // given. The view is only borrowed, and the window is retained.
+    unsafe { handle.ns_view.cast::<NSView>().as_ref() }.window()
+}
+
+pub fn hide_from_capture(window: &Window) {
+    if let Some(window) = native_window(window) {
+        window.setSharingType(NSWindowSharingType::None);
+    }
+}
+
+pub fn float_outside_app_update(
+    cx: &AsyncApp,
+    window: AnyWindowHandle,
+    bounds: Bounds<Pixels>,
+    clicks_pass: bool,
+) {
+    let native = cx.update(|cx| window.update(cx, |_, window, _| native_window(window)));
+    let Ok(Some(window)) = native else { return };
+    window.setSharingType(NSWindowSharingType::None);
+    window.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
+    window.setLevel(SCREEN_SAVER_LEVEL);
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    window.setHidesOnDeactivate(false);
+    window.setIgnoresMouseEvents(clicks_pass);
+    window.setHasShadow(!clicks_pass);
+    let main_height = CGDisplayBounds(CGMainDisplayID()).size.height;
+    window.setFrame_display(
+        NSRect::new(
+            NSPoint::new(
+                bounds.left().to_f64(),
+                main_height - bounds.bottom().to_f64(),
+            ),
+            NSSize::new(bounds.size.width.to_f64(), bounds.size.height.to_f64()),
+        ),
+        false,
+    );
+    window.orderFrontRegardless();
+}
 
 pub fn cover_display_outside_app_update(
     cx: &AsyncApp,

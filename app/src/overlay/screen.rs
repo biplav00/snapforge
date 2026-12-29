@@ -8,6 +8,7 @@ use gpui::{
     div, fill, outline, point, prelude::*, px, quad, rgba, size, white,
 };
 use gpui_kit::base::input::{InputAccessibility, InputEditorStyle, Textarea, TextareaState};
+use snapforge_core::Rect;
 use snapforge_draw::{Annotation, Shape};
 
 use super::bar::{self, Bar};
@@ -16,12 +17,13 @@ use super::finish::Goal;
 use super::geometry::{self, Handle};
 use super::message;
 use super::picture::{Layer, color_at, layer};
+use super::record_bar::{self, RecordBar};
 use super::session::{Screen, Selection, Session, Writing, to_draw};
 use super::shortcuts::Command;
 use super::timing::{DragTimes, ms};
 use super::tools::{self, Pen, TEXT_SIZE, Tool};
 use crate::look::{Look, MONO};
-use crate::notices;
+use crate::{notices, recorder};
 
 const LABEL_OFFSET: Point<Pixels> = point(px(28.), px(-12.));
 const TEXT_LINE: Pixels = px(TEXT_SIZE * 1.2);
@@ -160,7 +162,9 @@ impl ScreenView {
         } else if let Some(handle) = region.and_then(|r| geometry::handle_at(r, pointer)) {
             self.drag = Some(Drag::Resize(handle));
         } else if region.is_some_and(|r| r.contains(&at)) {
-            self.use_tool(at, window, cx);
+            if !session.records {
+                self.use_tool(at, window, cx);
+            }
         } else if !has_drawing {
             super::close(cx);
         }
@@ -352,7 +356,9 @@ impl ScreenView {
         };
         match geometry::handle_at(selection.region, pointer) {
             Some(handle) => geometry::handle_cursor(handle),
-            None if !selection.region.contains(&pointer) => CursorStyle::Arrow,
+            None if self.session.read(cx).records || !selection.region.contains(&pointer) => {
+                CursorStyle::Arrow
+            }
             None if cx.global::<Pen>().tool == Tool::Text => CursorStyle::IBeam,
             None => CursorStyle::Crosshair,
         }
@@ -381,15 +387,32 @@ impl ScreenView {
             cx.stop_propagation();
             return self.finish_text(cx);
         }
-        if session.failure.is_some() {
+        if let Some((goal, _)) = session.failure {
+            let retry = retry(goal);
             match key.key.as_str() {
-                "enter" if self.focus.is_focused(window) => self.finish(Goal::Copy, window, cx),
+                "enter" if self.focus.is_focused(window) => self.finish(retry, window, cx),
                 "tab" => message::next_control(event, window, cx),
                 _ => {}
             }
             return;
         }
         let command = session.shortcuts.find(key);
+        if session.records {
+            let has_area = session.selection.is_some();
+            match (key.key.as_str(), command) {
+                ("enter", _) if self.focus.is_focused(window) && has_area => {
+                    self.run(Command::Record, window, cx);
+                }
+                ("enter", _) if self.focus.is_focused(window) => {
+                    self.run(Command::WholeScreen, window, cx);
+                }
+                ("tab", _) => message::next_control(event, window, cx),
+                (_, Some(Command::Cancel)) => self.step_back(window, cx),
+                (_, Some(Command::Quit)) => self.run(Command::Quit, window, cx),
+                _ => {}
+            }
+            return;
+        }
         if typing.is_some() {
             let is_chord = key.modifiers.platform || key.modifiers.control;
             let works = matches!(command, Some(Command::Save | Command::Copy | Command::Quit));
@@ -407,6 +430,9 @@ impl ScreenView {
 
     fn step_back(&self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.read(cx);
+        if session.busy == Some(Goal::Record) {
+            return;
+        }
         if session.failure.is_some() {
             self.change(cx, |session, _| session.failure = None);
         } else if session.style_open {
@@ -470,16 +496,87 @@ impl ScreenView {
             }
             Command::Copy => self.finish(Goal::Copy, window, cx),
             Command::Save => self.finish(Goal::Save, window, cx),
+            Command::Record => self.finish(Goal::Record, window, cx),
+            Command::WholeScreen => {
+                if self.session.read(cx).busy.is_none() {
+                    self.select_all(cx);
+                    self.finish(Goal::Record, window, cx);
+                }
+            }
             Command::Cancel => super::close(cx),
             Command::Quit => cx.quit(),
         }
         cx.notify();
     }
 
+    fn record(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(display) = window.display(cx) else {
+            return;
+        };
+        let Some(region) = self.selection(cx).map(|selection| selection.region) else {
+            return;
+        };
+        let session = self.session.read(cx);
+        let screen = self.screen.size;
+        let on_display = |bounds: Bounds<Pixels>| bounds + display.bounds().origin;
+        let is_whole = region == Bounds::new(Point::default(), screen);
+        let bar = if is_whole {
+            let free = display.visible_bounds();
+            bar::place(
+                Bounds::new(Point::default(), free.size),
+                free.size,
+                session.bar_moved,
+                recorder::WIDTH,
+            ) + free.origin
+        } else {
+            on_display(bar::place(
+                region,
+                screen,
+                session.bar_moved,
+                recorder::WIDTH,
+            ))
+        };
+        let pixels = geometry::to_pixels(region, self.screen.scale);
+        let place = recorder::Place {
+            display: self.screen.display,
+            display_id: display.id(),
+            region: (!is_whole).then_some(Rect {
+                x: i32::try_from(pixels.origin.x).unwrap_or(0),
+                y: i32::try_from(pixels.origin.y).unwrap_or(0),
+                width: pixels.size.width as u32,
+                height: pixels.size.height as u32,
+            }),
+            line: (!is_whole).then(|| on_display(region)),
+            bar: Bounds::new(bar.origin, size(recorder::WIDTH, recorder::TALL)),
+        };
+        let config = session.config.clone();
+        self.change(cx, |session, _| {
+            session.busy = Some(Goal::Record);
+            session.failure = None;
+        });
+        let session = self.session.clone();
+        let focus = self.focus.clone();
+        let here = window.window_handle();
+        cx.defer(move |cx| {
+            super::hide_from_capture(cx);
+            recorder::start(place, &config, cx, move |reason, cx| {
+                session.update(cx, |session, cx| {
+                    session.busy = None;
+                    session.failure = Some((Goal::Record, reason));
+                    cx.notify();
+                });
+                let _ = here.update(cx, |_, window, cx| focus.focus(window, cx));
+            });
+        });
+    }
+
     fn finish(&self, goal: Goal, window: &mut Window, cx: &mut Context<Self>) {
         let started = Instant::now();
         if self.session.read(cx).busy.is_some() {
             return;
+        }
+        if goal == Goal::Record {
+            return self.record(window, cx);
         }
         self.finish_text(cx);
         self.close_style(window, cx);
@@ -519,11 +616,16 @@ impl ScreenView {
         let selection = self.selection(cx)?;
         let session = self.session.read(cx);
         let hidden = matches!(self.drag, Some(Drag::Select { .. } | Drag::Resize(_)));
-        if hidden || session.failure.is_some() {
+        if hidden || session.failure.is_some() || session.records {
             return None;
         }
         Some(Bar {
-            bounds: bar::place(selection.region, self.screen.size, session.bar_moved),
+            bounds: bar::place(
+                selection.region,
+                self.screen.size,
+                session.bar_moved,
+                bar::WIDTH,
+            ),
             screen: self.screen.size,
             look,
             pen: *cx.global::<Pen>(),
@@ -532,6 +634,28 @@ impl ScreenView {
             can_redo: selection.drawing.can_redo(),
             busy: session.busy,
             style_open: session.style_open,
+        })
+    }
+
+    pub fn record_bar(&self, look: Look, cx: &App) -> Option<RecordBar> {
+        let session = self.session.read(cx);
+        let hidden = matches!(self.drag, Some(Drag::Select { .. } | Drag::Resize(_)));
+        if hidden || session.failure.is_some() || !session.records {
+            return None;
+        }
+        let area = self.selection(cx).map(|selection| selection.region);
+        if area.is_none() && session.selection.is_some() {
+            return None;
+        }
+        let size = self.screen.size;
+        Some(RecordBar {
+            bounds: match area {
+                Some(area) => bar::place(area, size, session.bar_moved, record_bar::WIDTH),
+                None => record_bar::centered(size),
+            },
+            look,
+            pixels: area.map(|area| geometry::to_pixels(area, self.screen.scale).size),
+            starting: session.busy.is_some(),
         })
     }
 
@@ -606,7 +730,8 @@ impl ScreenView {
     fn picker_box(&self, look: Look, cx: &App) -> Option<impl IntoElement + use<>> {
         let region = self.selection(cx)?.region;
         let session = self.session.read(cx);
-        let picking = cx.global::<Pen>().tool == Tool::ColorPicker
+        let picking = !session.records
+            && cx.global::<Pen>().tool == Tool::ColorPicker
             && self.drag.is_none()
             && session.busy.is_none()
             && session.failure.is_none();
@@ -623,12 +748,24 @@ impl ScreenView {
         let (title, fix) = match goal {
             Goal::Save => ("The screenshot wasn’t saved", "Copy instead"),
             Goal::Copy => ("The screenshot wasn’t copied", "Try again"),
+            Goal::Record => ("The recording didn’t start", "Try again"),
         };
-        let keep = message::button("Keep editing", look)
-            .on_click(cx.listener(|view, _, window, cx| view.step_back(window, cx)));
+        let records = goal == Goal::Record;
+        let keep = if records { "Cancel" } else { "Keep editing" };
+        let keep = message::button(keep, look).on_click(cx.listener(move |view, _, window, cx| {
+            if records {
+                super::close(cx);
+            } else {
+                view.step_back(window, cx);
+            }
+        }));
         let fix = message::solid_button(fix, look)
-            .on_click(cx.listener(|view, _, window, cx| view.finish(Goal::Copy, window, cx)));
-        let text = format!("{reason} Your drawing is still here.");
+            .on_click(cx.listener(move |view, _, window, cx| view.finish(retry(goal), window, cx)));
+        let text = if records {
+            reason
+        } else {
+            format!("{reason} Your drawing is still here.")
+        };
         Some(
             div()
                 .absolute()
@@ -666,6 +803,9 @@ impl Render for ScreenView {
         let bar = self.bar(look, cx);
         let bar_bounds = bar.as_ref().map(|bar| bar.bounds);
         let bar = bar.map(|bar| bar.render(window, cx));
+        let record_bar = self.record_bar(look, cx).map(|bar| bar.render(cx));
+        let records = self.session.read(cx).records;
+        let sized = region.filter(|_| !records || record_bar.is_none());
         let text_box = self.text_box(window, cx);
         let failure = self.failure(look, cx);
         let view = cx.entity();
@@ -696,11 +836,19 @@ impl Render for ScreenView {
                 )
                 .size_full(),
             )
-            .children(region.map(|region| size_label(region, bar_bounds, &self.screen)))
+            .children(sized.map(|region| size_label(region, bar_bounds, &self.screen)))
             .children(text_box)
             .children(bar.into_iter().flatten())
+            .children(record_bar)
             .children(self.picker_box(look, cx))
             .children(failure)
+    }
+}
+
+fn retry(goal: Goal) -> Goal {
+    match goal {
+        Goal::Record => Goal::Record,
+        Goal::Copy | Goal::Save => Goal::Copy,
     }
 }
 

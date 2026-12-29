@@ -7,6 +7,7 @@ use image::RgbaImage;
 use snapforge_draw::{Annotation, Shape};
 use snapforge_storage::config::AppConfig;
 
+use super::Area;
 use super::drawing::Drawing;
 use super::finish::Goal;
 use super::picture::compose;
@@ -18,12 +19,18 @@ pub struct Screen {
     pub image: Arc<RenderImage>,
     pub size: Size<Pixels>,
     pub scale: f32,
+    pub display: usize,
 }
 
 impl Screen {
-    pub fn new(image: Arc<RenderImage>, size: Size<Pixels>) -> Self {
+    pub fn new(image: Arc<RenderImage>, size: Size<Pixels>, display: usize) -> Self {
         let scale = image.size(0).width.0 as f32 / size.width.as_f32();
-        Self { image, size, scale }
+        Self {
+            image,
+            size,
+            scale,
+            display,
+        }
     }
 }
 
@@ -34,6 +41,7 @@ pub struct Session {
     pub writing: Option<Writing>,
     pub bar_moved: Point<Pixels>,
     pub style_open: bool,
+    pub records: bool,
     pub busy: Option<Goal>,
     pub failure: Option<(Goal, String)>,
 }
@@ -51,7 +59,7 @@ pub struct Writing {
 }
 
 impl Session {
-    pub fn new(config: AppConfig) -> Self {
+    pub fn new(config: AppConfig, area: Area) -> Self {
         Self {
             shortcuts: Rc::new(Shortcuts::new(&config)),
             config,
@@ -59,6 +67,7 @@ impl Session {
             writing: None,
             bar_moved: Point::default(),
             style_open: false,
+            records: area == Area::Record,
             busy: None,
             failure: None,
         }

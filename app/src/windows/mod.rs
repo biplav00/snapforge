@@ -1,4 +1,4 @@
-mod controls;
+pub mod controls;
 mod history;
 mod preferences;
 #[cfg(test)]

@@ -9,6 +9,55 @@ pub enum ClipboardError {
     SetFailed(String),
 }
 
+#[cfg(target_os = "windows")]
+pub fn copy_file_to_clipboard(path: &std::path::Path) -> Result<(), ClipboardError> {
+    arboard::Clipboard::new()
+        .map_err(|e| ClipboardError::AccessFailed(e.to_string()))?
+        .set()
+        .file_list(&[path])
+        .map_err(|e| ClipboardError::SetFailed(e.to_string()))
+}
+
+#[cfg(target_os = "macos")]
+pub fn copy_file_to_clipboard(path: &std::path::Path) -> Result<(), ClipboardError> {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSString, NSURL};
+
+    objc2::rc::autoreleasepool(|_| {
+        let class = AnyClass::get(c"NSPasteboard")
+            .ok_or_else(|| ClipboardError::AccessFailed("NSPasteboard is missing".into()))?;
+        let text = NSString::from_str(&path.to_string_lossy());
+        let link = NSURL::fileURLWithPath(&text)
+            .absoluteString()
+            .ok_or_else(|| ClipboardError::SetFailed("the file has no link".into()))?;
+        // SAFETY: NSPasteboard's documented selectors with matching argument
+        // and return types; every object outlives its call.
+        let copied: bool = unsafe {
+            let board: Retained<AnyObject> = msg_send![class, generalPasteboard];
+            let _: isize = msg_send![&board, clearContents];
+            let link_type = NSString::from_str("public.file-url");
+            let text_type = NSString::from_str("public.utf8-plain-text");
+            let linked: bool = msg_send![&board, setString: &*link, forType: &*link_type];
+            let _: bool = msg_send![&board, setString: &*text, forType: &*text_type];
+            linked
+        };
+        if copied {
+            Ok(())
+        } else {
+            Err(ClipboardError::SetFailed("the file was refused".into()))
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn copy_file_to_clipboard(_: &std::path::Path) -> Result<(), ClipboardError> {
+    Err(ClipboardError::SetFailed(
+        "copying files is not supported on Linux yet".into(),
+    ))
+}
+
 pub fn copy_image_to_clipboard(image: &RgbaImage) -> Result<(), ClipboardError> {
     copy_image_to_clipboard_with_png(image, None)
 }

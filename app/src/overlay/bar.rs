@@ -1,10 +1,8 @@
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, Bounds, Context, Div, FontWeight, Hsla, Pixels,
-    Point, Role, SharedString, Size, Stateful, Toggled, Transformation, Window, anchored, div,
-    percentage, point, prelude::*, px, rgb, rgba, size,
+    Anchor, AnyElement, Bounds, Context, Div, FontWeight, Hsla, Pixels, Point, Role, SharedString,
+    Size, Stateful, Toggled, Window, anchored, div, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::base::A11yDisabledExt;
 
@@ -12,7 +10,7 @@ use super::finish::Goal;
 use super::screen::ScreenView;
 use super::shortcuts::{Command, Shortcuts};
 use super::tools::{COLORS, Pen, SIZES, TOOLS};
-use crate::look::{FONT, HEIGHT, Look, RADIUS, icon};
+use crate::look::{FONT, HEIGHT, Look, RADIUS, icon, spinner};
 
 const GAP: Pixels = px(8.);
 const EDGE: Pixels = px(8.);
@@ -28,10 +26,15 @@ const UNDO: &[u8] = include_bytes!("../../assets/icons/undo-2.svg");
 const REDO: &[u8] = include_bytes!("../../assets/icons/redo-2.svg");
 const COPY: &[u8] = include_bytes!("../../assets/icons/copy.svg");
 const CANCEL: &[u8] = include_bytes!("../../assets/icons/x.svg");
-const SPINNER: &[u8] = include_bytes!("../../assets/icons/loader-circle.svg");
 
-pub fn place(region: Bounds<Pixels>, screen: Size<Pixels>, moved: Point<Pixels>) -> Bounds<Pixels> {
-    let width = CELL * 16. + STYLE_WIDTH + SAVE_WIDTH + LINE * 3.;
+pub const WIDTH: Pixels = px(32. * 16. + 52. + 54. + 3.);
+
+pub fn place(
+    region: Bounds<Pixels>,
+    screen: Size<Pixels>,
+    moved: Point<Pixels>,
+    width: Pixels,
+) -> Bounds<Pixels> {
     let below = region.bottom() + GAP;
     let above = region.top() - GAP - HEIGHT;
     let top = if below + HEIGHT + EDGE <= screen.height {
@@ -175,13 +178,6 @@ impl Bar {
         let look = self.look;
         let idle = self.busy.is_none();
         let saving = self.busy == Some(Goal::Save);
-        let spinner = || {
-            icon(SPINNER).text_color(look.on_solid).with_animation(
-                "spinner",
-                Animation::new(Duration::from_secs(1)).repeat(),
-                |icon, turn| icon.with_transformation(Transformation::rotate(percentage(turn))),
-            )
-        };
         self.cell("Save", Command::Save, idle, next(SAVE_WIDTH), window, cx)
             .w(SAVE_WIDTH)
             .when(saving, |cell| cell.aria_label("Saving"))
@@ -190,7 +186,7 @@ impl Bar {
             .font_weight(FontWeight::MEDIUM)
             .map(|cell| {
                 if saving {
-                    cell.child(spinner())
+                    cell.child(spinner(look.on_solid))
                 } else {
                     cell.child("Save")
                 }
@@ -459,7 +455,7 @@ mod tests {
     }
 
     fn placed(region: Bounds<Pixels>) -> Bounds<Pixels> {
-        place(region, SCREEN, Point::default())
+        place(region, SCREEN, Point::default(), WIDTH)
     }
 
     #[test]
@@ -480,7 +476,7 @@ mod tests {
             for y in [0., 5., 450., 894.] {
                 let tiny = region(x, y, x + 6., y + 6.);
                 for moved in [0., -5000., 5000.] {
-                    let bar = place(tiny, SCREEN, point(px(moved), px(moved)));
+                    let bar = place(tiny, SCREEN, point(px(moved), px(moved)), WIDTH);
                     assert!(screen.contains(&bar.origin), "{bar:?}");
                     assert!(screen.contains(&bar.bottom_right()), "{bar:?}");
                     let popup = Bounds::new(place_popup(bar, SCREEN), POPUP);

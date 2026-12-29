@@ -6,11 +6,11 @@ use image::{Rgba, RgbaImage};
 use snapforge_draw::Shape;
 use snapforge_storage::config::AppConfig;
 
-use super::Overlay;
 use super::picture::to_gpui;
 use super::screen::ScreenView;
 use super::session::{Screen, Session};
 use super::tools::{Pen, TOOLS, Tool};
+use super::{Area, Overlay};
 
 struct Test<'a> {
     session: Entity<Session>,
@@ -26,11 +26,15 @@ fn at(x: f32, y: f32) -> Point<Pixels> {
 }
 
 fn open_with(config: AppConfig, cx: &mut TestAppContext) -> Test<'_> {
+    open_for(Area::Choose, config, cx)
+}
+
+fn open_for(area: Area, config: AppConfig, cx: &mut TestAppContext) -> Test<'_> {
     cx.update(gpui_kit::base::init);
     cx.update(super::init);
     let picture = RgbaImage::from_fn(1600, 1200, |x, y| Rgba([x as u8, y as u8, 7, 255]));
-    let screen = Screen::new(to_gpui(picture), size(px(800.), px(600.)));
-    let session = cx.new(|_| Session::new(config));
+    let screen = Screen::new(to_gpui(picture), size(px(800.), px(600.)), 0);
+    let session = cx.new(|_| Session::new(config, area));
     let shared = session.clone();
     let (view, cx) = cx.add_window_view(|window, cx| ScreenView::new(screen, shared, window, cx));
     cx.update(|window, cx| {
@@ -395,4 +399,73 @@ fn pointing_at_a_button_shows_its_tooltip(cx: &mut TestAppContext) {
         .simulate_mouse_move(button, None, Modifiers::default());
     test.cx.run_until_parked();
     assert!(tooltips(&mut test));
+}
+
+fn record_bar(test: &mut Test<'_>) -> Option<super::record_bar::RecordBar> {
+    let look = test
+        .cx
+        .update(|window, _| crate::look::Look::new(&AppConfig::default(), window));
+    test.view
+        .read_with(test.cx, |view, cx| view.record_bar(look, cx))
+}
+
+fn cannot_record(folder: &std::path::Path) -> AppConfig {
+    let file = folder.join("file");
+    std::fs::write(&file, "").unwrap();
+    AppConfig {
+        save_directory: file.join("folder"),
+        ..AppConfig::default()
+    }
+}
+
+#[gpui::test]
+fn choosing_an_area_to_record(cx: &mut TestAppContext) {
+    let mut test = open_for(Area::Record, AppConfig::default(), cx);
+    let bar = record_bar(&mut test).unwrap();
+    assert_eq!(bar.pixels, None);
+    assert_eq!(bar.bounds.center(), at(400., 300.));
+    test.click(bar.bounds.origin + at(20., 16.));
+    assert_eq!(test.region(), None, "a click on the bar chose an area");
+
+    test.drag(at(50., 100.), at(750., 400.));
+    let bar = record_bar(&mut test).unwrap();
+    assert_eq!(bar.pixels, Some(size(1400, 600)));
+    assert!(bar.bounds.top() > px(400.));
+    assert_eq!(test.bar(), None, "the drawing bar is shown too");
+
+    test.drag(at(200., 200.), at(300., 300.));
+    test.keys("a secondary-c secondary-s");
+    assert_eq!(test.shapes().len(), 0, "drew while choosing an area");
+    assert!(test.read(|s| s.busy.is_none() && s.writing.is_none()));
+    test.drag(at(50., 100.), at(100., 150.));
+    let resized = Bounds::from_corners(at(100., 150.), at(750., 400.));
+    assert_eq!(test.region(), Some(resized));
+    test.keys("escape");
+    assert!(!test.is_open());
+}
+
+#[gpui::test]
+fn a_recording_that_cannot_start_says_why(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut test = open_for(Area::Record, cannot_record(folder.path()), cx);
+    test.keys("enter");
+    let whole = Bounds::new(at(0., 0.), size(px(800.), px(600.)));
+    assert_eq!(test.region(), Some(whole));
+    let (_, reason) = test.read(|s| s.failure.clone()).unwrap();
+    assert_eq!(reason, "The save folder isn’t available.");
+    assert!(test.read(|s| s.busy.is_none()));
+    assert!(record_bar(&mut test).is_none());
+
+    test.keys("escape");
+    let bar = record_bar(&mut test).unwrap();
+    assert!(!bar.starting);
+    test.click(bar.bounds.origin + at(110. + 106. + 44., 16.));
+    assert!(test.read(|s| s.failure.is_some()), "Record did nothing");
+    test.keys("escape");
+    let bar = record_bar(&mut test).unwrap();
+    test.click(bar.bounds.top_right() + at(-16., 16.));
+    assert!(
+        !test.is_open(),
+        "the close button is not where it should be"
+    );
 }

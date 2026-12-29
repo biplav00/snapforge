@@ -8,6 +8,7 @@ mod menu_bar;
 mod notices;
 mod overlay;
 mod platform;
+mod recorder;
 mod windows;
 
 use std::time::Instant;
@@ -25,6 +26,7 @@ fn main() {
             gpui_kit::base::init(cx);
             overlay::init(cx);
             windows::init(cx);
+            recorder::init(cx);
             hotkeys::start(cx);
             if let Err(error) = menu_bar::start(cx) {
                 tracing::error!("The menu bar icon can’t be shown: {error:#}");
@@ -32,6 +34,7 @@ fn main() {
             for (name, id) in [
                 ("--capture", "screenshot"),
                 ("--fullscreen", "fullscreen"),
+                ("--record", "record"),
                 ("--history", "history"),
                 ("--preferences", "preferences"),
             ] {

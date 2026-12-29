@@ -14,6 +14,7 @@ use crate::notices::Notice;
 pub enum Goal {
     Copy,
     Save,
+    Record,
 }
 
 impl Goal {
@@ -26,7 +27,7 @@ impl Goal {
                     Err("Another app may be using the clipboard.".into())
                 }
             },
-            Goal::Save => {
+            Goal::Save | Goal::Record => {
                 let request = request(image, config, jiff::ZonedDateTime::now().datetime());
                 let saved = save_prerendered(request).map_err(|error| {
                     tracing::error!("Could not save: {error}");
@@ -80,7 +81,7 @@ pub fn file_name(pattern: &str, extension: &str, now: DateTime) -> String {
     format!("{base}.{extension}")
 }
 
-fn reason(error: &(dyn Error + 'static)) -> String {
+pub fn reason(error: &(dyn Error + 'static)) -> String {
     let mut cause = Some(error);
     let mut kind = None;
     while let Some(error) = cause {

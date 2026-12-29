@@ -30,11 +30,16 @@ gpui = { version = "0.3", features = ["test-support"] }
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGraphics", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGColorSpace"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGColorSpace", "CGDirectDisplay"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAMetalLayer", "objc2-core-graphics"] }
 raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [lints]
 workspace = true

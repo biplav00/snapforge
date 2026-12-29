@@ -4,6 +4,7 @@ pub mod recording;
 pub mod screenshot;
 
 pub use snapforge_domain::{CaptureFormat, Rect};
+pub use snapforge_encode::record::RecordError;
 pub use snapforge_storage::config::{RecordingFormat, RecordingQuality};
 
 #[derive(Debug, Error)]

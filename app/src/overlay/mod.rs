@@ -4,6 +4,7 @@ pub mod finish;
 mod geometry;
 pub mod message;
 pub mod picture;
+mod record_bar;
 mod screen;
 mod selftest;
 mod session;
@@ -36,6 +37,7 @@ const FADE: Duration = Duration::from_millis(200);
 pub enum Area {
     Choose,
     Display,
+    Record,
 }
 
 struct Overlay {
@@ -91,6 +93,12 @@ pub fn close(cx: &mut App) {
     });
 }
 
+fn hide_from_capture(cx: &mut App) {
+    for window in cx.global::<Overlay>().windows.clone() {
+        let _ = window.update(cx, |_, window, _| platform::hide_from_capture(window));
+    }
+}
+
 async fn capture_and_show(triggered: Instant, area: Area, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let displays: Vec<_> = cx.update(|cx| {
         let displays = cx.displays().into_iter();
@@ -122,15 +130,15 @@ async fn capture_and_show(triggered: Instant, area: Area, cx: &mut AsyncApp) -> 
 
     let session = {
         let config = config.clone();
-        cx.new(|_| Session::new(config))
+        cx.new(|_| Session::new(config, area))
     };
     let mut windows = Vec::new();
-    for (display, content) in displays.iter().zip(contents) {
+    for (index, (display, content)) in displays.iter().zip(contents).enumerate() {
         let options = window_options(display, content.is_err());
         let size = display.bounds().size;
         let window: AnyWindowHandle = match content {
             Ok(image) => {
-                let screen = Screen::new(image, size);
+                let screen = Screen::new(image, size, index);
                 let session = session.clone();
                 cx.update(|cx| {
                     cx.open_window(options, move |window, cx| {

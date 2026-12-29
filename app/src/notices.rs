@@ -8,11 +8,18 @@ pub enum Notice {
     Copied,
     SavedNotCopied,
     ShortcutsTaken(Vec<String>),
+    RecordingSaved { file: String, copied: bool },
+    RecordingCut,
+    RecordingLost(String),
+    ClicksHidden,
 }
 
 impl Notice {
     fn is_problem(&self) -> bool {
-        matches!(self, Notice::SavedNotCopied | Notice::ShortcutsTaken(_))
+        !matches!(
+            self,
+            Notice::Saved { .. } | Notice::Copied | Notice::RecordingSaved { .. }
+        )
     }
 
     fn text(&self) -> (&'static str, String) {
@@ -21,6 +28,23 @@ impl Notice {
                 ("Screenshot saved", format!("{file}, also copied"))
             }
             Notice::Saved { file, .. } => ("Screenshot saved", file.clone()),
+            Notice::RecordingSaved { file, copied: true } => {
+                ("Recording saved", format!("{file}, also copied"))
+            }
+            Notice::RecordingSaved { file, .. } => ("Recording saved", file.clone()),
+            Notice::RecordingCut => (
+                "Recording stopped early",
+                "The part recorded so far was kept.".into(),
+            ),
+            Notice::RecordingLost(why) => ("The recording wasn’t saved", why.clone()),
+            Notice::ClicksHidden => (
+                "Clicks won’t show in the recording",
+                if cfg!(windows) {
+                    "Windows blocked the click tracker. The recording itself is fine.".into()
+                } else {
+                    "Allow Snapforge under Input Monitoring in System Settings.".into()
+                },
+            ),
             Notice::Copied => ("Copied to the clipboard", "No file was saved".into()),
             Notice::SavedNotCopied => (
                 "Saved, but not copied",
@@ -50,6 +74,7 @@ pub fn show(notice: &Notice, cx: &App) {
     let (title, body) = notice.text();
     let tag = match notice {
         Notice::ShortcutsTaken(_) => "shortcuts",
+        Notice::ClicksHidden => "clicks",
         _ => "capture",
     };
     cx.show_system_notification(SystemNotification {

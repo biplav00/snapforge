@@ -116,7 +116,6 @@ fn bind(cx: &mut App) {
 
 fn wanted(config: &AppConfig) -> Wanted {
     global_rows()
-        .filter(|row| actions::is_ready(row.id))
         .filter_map(|row| Some((row.id, row.chord(config)?)))
         .collect()
 }
@@ -137,7 +136,16 @@ mod tests {
             serde_json::from_str(r#"{"hotkeys":{"global":{"preferences":"Alt+F5"}}}"#).unwrap();
         let wanted = wanted(&config);
         let ids: Vec<_> = wanted.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, ["screenshot", "fullscreen", "history", "preferences"]);
+        assert_eq!(
+            ids,
+            [
+                "screenshot",
+                "fullscreen",
+                "record",
+                "history",
+                "preferences"
+            ]
+        );
         for (id, chord) in &wanted {
             assert_eq!(action(&wanted, chord.hotkey().unwrap().id()), Some(*id));
         }

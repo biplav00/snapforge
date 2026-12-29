@@ -1,7 +1,9 @@
 use std::borrow::Cow;
+use std::time::Duration;
 
 use gpui::{
-    App, BoxShadow, Hsla, Pixels, Svg, Window, WindowAppearance, prelude::*, px, rgba, svg,
+    Animation, AnimationExt, App, BoxShadow, Hsla, Pixels, Svg, Transformation, Window,
+    WindowAppearance, percentage, prelude::*, px, rgba, svg,
 };
 use snapforge_storage::config::AppConfig;
 
@@ -22,6 +24,16 @@ pub fn load_font(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         tracing::error!("Could not load the Geist font: {error:#}");
     }
+}
+
+const SPINNER: &[u8] = include_bytes!("../assets/icons/loader-circle.svg");
+
+pub fn spinner(color: Hsla) -> impl IntoElement {
+    icon(SPINNER).text_color(color).with_animation(
+        "spinner",
+        Animation::new(Duration::from_secs(1)).repeat(),
+        |icon, turn| icon.with_transformation(Transformation::rotate(percentage(turn))),
+    )
 }
 
 pub fn icon(data: &[u8]) -> Svg {
