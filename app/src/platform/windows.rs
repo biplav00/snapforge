@@ -2,9 +2,9 @@ use gpui::{AnyWindowHandle, AsyncApp, Bounds, DisplayId, Pixels, Size, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity,
+    SetWindowLongPtrW, SetWindowPos, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 
 pub fn cover_display_outside_app_update(_: &AsyncApp, _: AnyWindowHandle, _: Size<Pixels>) {}
@@ -48,8 +48,9 @@ pub fn float_outside_app_update(
     unsafe {
         if clicks_pass {
             let style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-            let through = (WS_EX_TRANSPARENT | WS_EX_LAYERED) as isize;
+            let through = (WS_EX_TRANSPARENT | WS_EX_LAYERED).cast_signed() as isize;
             SetWindowLongPtrW(window, GWL_EXSTYLE, style | through);
+            SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA);
         }
         let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
         SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, flags);

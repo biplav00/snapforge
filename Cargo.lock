@@ -6504,6 +6504,7 @@ version = "1.4.3"
 dependencies = [
  "anyhow",
  "async-channel",
+ "embed-resource",
  "global-hotkey",
  "gpui",
  "gpui-kit",
