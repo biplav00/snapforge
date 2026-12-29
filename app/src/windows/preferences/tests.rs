@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use gpui::{
     AppContext, Entity, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, point,
@@ -17,6 +18,7 @@ const CMD: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl"
 };
+const TOP: f32 = if cfg!(target_os = "macos") { 32. } else { 0. };
 
 struct Test<'a> {
     view: Entity<Preferences>,
@@ -59,20 +61,19 @@ fn open<'a>(config: &str, cx: &'a mut TestAppContext) -> Test<'a> {
 impl Test<'_> {
     fn click(&mut self, x: f32, y: f32) {
         self.cx
-            .simulate_click(point(px(x), px(y)), Modifiers::default());
+            .simulate_click(point(px(x), px(TOP + y)), Modifiers::default());
         self.cx.run_until_parked();
     }
 
     fn page(&mut self, page: Page) {
         let index = PAGES.iter().position(|(other, _)| *other == page).unwrap();
         let width = 620. / PAGES.len() as f32;
-        let top = if cfg!(target_os = "macos") { 32. } else { 0. };
-        self.click(width * (index as f32 + 0.5), top + 16.);
+        self.click(width * (index as f32 + 0.5), 16.);
         self.read(|view| assert_eq!(view.page, page));
     }
 
     fn save(&mut self) {
-        self.click(560., 564.);
+        self.click(560., 564. - TOP);
     }
 
     fn frame(&mut self) {
@@ -119,9 +120,9 @@ impl Test<'_> {
 #[gpui::test]
 fn choices_and_switches_are_saved_and_change_the_theme(cx: &mut TestAppContext) {
     let mut test = open(r#"{"jpg_quality":42,"mine":true}"#, cx);
-    test.click(502., 211.);
+    test.click(502., 179.);
     test.keys("left left left");
-    test.click(571., 301.);
+    test.click(571., 269.);
     test.read(|view| {
         assert_eq!(view.draft.extra["theme"], "Dark");
         assert!(!view.draft.auto_copy_clipboard);
@@ -155,7 +156,7 @@ fn the_keyboard_moves_between_tabs_and_fields(cx: &mut TestAppContext) {
 #[gpui::test]
 fn bad_values_are_explained_and_kept(cx: &mut TestAppContext) {
     let mut test = open("{}", cx);
-    test.click(200., 129.);
+    test.click(200., 97.);
     test.keys(&format!("{CMD}-a"));
     test.cx.simulate_input("pictures");
     test.page(Page::Logs);
@@ -165,11 +166,11 @@ fn bad_values_are_explained_and_kept(cx: &mut TestAppContext) {
         assert!(matches!(&view.status, Some(Err(why)) if why.contains("save folder")));
     });
     assert_eq!(test.stored(), serde_json::json!({}));
-    test.click(200., 129.);
+    test.click(200., 97.);
     test.keys(&format!("{CMD}-a"));
     test.cx.simulate_input("~/Shots");
     test.page(Page::Screenshots);
-    test.click(200., 311.);
+    test.click(200., 279.);
     test.keys(&format!("{CMD}-a"));
     test.cx.simulate_input("a/b");
     test.save();
@@ -177,14 +178,14 @@ fn bad_values_are_explained_and_kept(cx: &mut TestAppContext) {
         assert_eq!(view.draft.filename_pattern, "a/b");
         assert!(matches!(&view.status, Some(Err(why)) if why.contains("file name")));
     });
-    test.click(200., 311.);
+    test.click(200., 279.);
     test.keys("backspace backspace");
     test.save();
     let stored = test.stored();
     assert_eq!(stored["filename_pattern"], "a");
     let folder = stored["save_directory"].as_str().unwrap();
     assert!(
-        folder.ends_with("/Shots") && !folder.contains('~'),
+        Path::new(folder).ends_with("Shots") && !folder.contains('~'),
         "{folder}"
     );
 }
@@ -192,7 +193,7 @@ fn bad_values_are_explained_and_kept(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_failed_save_keeps_the_edits(cx: &mut TestAppContext) {
     let mut test = open("{}", cx);
-    test.click(571., 301.);
+    test.click(571., 269.);
     let path = test.folder.path().join("config.json");
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
@@ -255,7 +256,7 @@ fn quitting_with_changes_asks_first(cx: &mut TestAppContext) {
         cx.set_global(Open([(Kind::Preferences, window)].into()));
     });
     assert!(test.cx.cx.update(may_quit), "asked with nothing to save");
-    test.click(571., 301.);
+    test.click(571., 269.);
     assert!(!test.cx.cx.update(may_quit));
     test.cx.simulate_prompt_answer("Don’t save");
     test.cx.run_until_parked();
@@ -266,7 +267,7 @@ fn quitting_with_changes_asks_first(cx: &mut TestAppContext) {
 fn closing_with_changes_asks_first(cx: &mut TestAppContext) {
     let mut test = open("{}", cx);
     assert!(test.cx.simulate_close(), "asked with nothing to save");
-    test.click(571., 301.);
+    test.click(571., 269.);
     assert!(!test.cx.simulate_close());
     test.cx.simulate_prompt_answer("Keep editing");
     test.cx.run_until_parked();
@@ -296,10 +297,10 @@ fn log_lines_appear_and_are_filtered(cx: &mut TestAppContext) {
         logs.read_with(test.cx, |view, _| view.shown())
     };
     assert_eq!(shown(&mut test), 2);
-    test.click(100., 100.);
+    test.click(100., 68.);
     test.cx.simulate_input("COPY");
     assert_eq!(shown(&mut test), 1);
-    test.click(565., 100.);
+    test.click(565., 68.);
     test.cx
         .executor()
         .advance_clock(std::time::Duration::from_secs(1));
@@ -311,7 +312,7 @@ fn log_lines_appear_and_are_filtered(cx: &mut TestAppContext) {
 fn the_permission_buttons_open_the_right_page(cx: &mut TestAppContext) {
     let mut test = open("{}", cx);
     test.page(Page::Permissions);
-    for (y, page) in [(137., "ScreenCapture"), (235., "ListenEvent")] {
+    for (y, page) in [(105., "ScreenCapture"), (203., "ListenEvent")] {
         test.click(540., y);
         let url = test.cx.opened_url().unwrap();
         assert!(url.ends_with(&format!("Privacy_{page}")), "{url}");
@@ -322,7 +323,7 @@ fn the_permission_buttons_open_the_right_page(cx: &mut TestAppContext) {
 fn a_browsed_folder_fills_the_field_and_is_saved(cx: &mut TestAppContext) {
     let mut test = open("{}", cx);
     let chosen = test.folder.path().to_path_buf();
-    test.click(565., 129.);
+    test.click(565., 97.);
     let answer = chosen.clone();
     test.cx
         .simulate_path_prompt_response(move |_| Some(vec![answer]));
