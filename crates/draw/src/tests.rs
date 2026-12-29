@@ -50,7 +50,7 @@ fn dragged(from: Point, to: Point) -> Vec<Shape> {
 
 fn draw(shape: Shape, color: [u8; 4], width: f32, scale: f32, size: (u32, u32)) -> RgbaImage {
     let mut image = RgbaImage::from_pixel(size.0, size.1, WHITE);
-    composite(&mut image, &[ann(shape, color, width)], scale);
+    composite(&mut image, &[ann(shape, color, width)], scale, (0, 0));
     image
 }
 
@@ -132,7 +132,7 @@ fn composite_is_the_layers_blended_in_order() {
     let start = RgbaImage::from_fn(100, 100, |x, y| Rgba([x as u8, y as u8, 90, 255]));
 
     let mut image = start.clone();
-    composite(&mut image, &anns, 2.0);
+    composite(&mut image, &anns, 2.0, (0, 0));
 
     let mut want = start.clone();
     for layer in anns.iter().filter_map(|a| render(a, 2.0)) {
@@ -305,13 +305,13 @@ fn odd_input_does_not_panic_or_allocate_wildly() {
     }
     for value in values {
         for shape in dragged(p(5.0, 5.0), p(value, value)) {
-            composite(&mut base, &[ann(shape, RED, 2.0)], 2.0);
+            composite(&mut base, &[ann(shape, RED, 2.0)], 2.0, (0, 0));
         }
     }
 
     let small = |base: &mut RgbaImage, scale, width| {
         for shape in dragged(p(1.0, 1.0), p(9.0, 9.0)) {
-            composite(base, &[ann(shape, RED, width)], scale);
+            composite(base, &[ann(shape, RED, width)], scale, (0, 0));
         }
     };
     for bad in values {
@@ -324,9 +324,10 @@ fn odd_input_does_not_panic_or_allocate_wildly() {
             &mut base,
             &[ann(Shape::Text { at, text, size }, RED, 2.0)],
             2.0,
+            (0, 0),
         );
     }
-    composite(&mut RgbaImage::new(0, 0), &[], 1.0);
+    composite(&mut RgbaImage::new(0, 0), &[], 1.0, (0, 0));
 }
 
 #[test]

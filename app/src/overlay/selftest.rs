@@ -47,7 +47,7 @@ fn step(view: gpui::Entity<ScreenView>, mut drags: Drags, frame: u16, window: &g
                 px(size.height.as_f32() * (from.1 + (to.1 - from.1) * share)),
             );
             match frame {
-                0 => view.press(at, cx),
+                0 => view.press(at, window, cx),
                 FRAMES => view.release(at, cx),
                 _ => view.move_to(at, cx),
             }

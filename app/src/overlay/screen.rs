@@ -2,44 +2,33 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    BorderStyle, Bounds, ContentMask, Context, Corners, CursorStyle, Entity, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    RenderImage, Size, Window, black, canvas, div, fill, outline, point, prelude::*, px, quad,
-    rgba, size, white,
+    App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, Corners, CursorStyle, Entity,
+    FocusHandle, Hitbox, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, RenderImage, Role, Size, TextRun, Window, black, canvas,
+    div, fill, outline, point, prelude::*, px, quad, rgba, size, white,
 };
-use snapforge_storage::clipboard::copy_image_to_clipboard;
+use gpui_kit::base::input::{InputAccessibility, InputEditorStyle, Textarea, TextareaState};
+use snapforge_draw::{Annotation, Shape};
 
+use super::bar::{self, Bar};
+use super::drawing::Drawing;
+use super::finish::Goal;
 use super::geometry::{self, Handle};
-use super::picture::{Arrow, compose};
+use super::message;
+use super::picture::{Layer, color_at, layer};
+use super::session::{Screen, Selection, Session, Writing, to_draw};
+use super::shortcuts::Command;
 use super::timing::{DragTimes, ms};
+use super::tools::{self, Pen, TEXT_SIZE, Tool};
+use crate::look::{Look, MONO};
 
-type Layer = (Bounds<Pixels>, Arc<RenderImage>);
-
-#[derive(Clone)]
-pub struct Screen {
-    image: Arc<RenderImage>,
-    size: Size<Pixels>,
-    scale: f32,
-}
-
-impl Screen {
-    pub fn new(image: Arc<RenderImage>, size: Size<Pixels>) -> Self {
-        let scale = image.size(0).width.0 as f32 / size.width.as_f32();
-        Self { image, size, scale }
-    }
-}
-
-#[derive(Default)]
-pub struct Session {
-    selection: Option<Selection>,
-    copying: bool,
-}
-
-struct Selection {
-    screen: Screen,
-    region: Bounds<Pixels>,
-    arrows: Vec<(Arrow, Layer)>,
-}
+const LABEL_OFFSET: Point<Pixels> = point(px(28.), px(-12.));
+const TEXT_LINE: Pixels = px(TEXT_SIZE * 1.2);
+const TEXT_PADDING: Point<Pixels> = point(px(6.), px(2.));
+const CARET_ROOM: Pixels = px(14.);
+const NARROWEST_TEXT: Pixels = px(130.);
+const MOST_LINES: usize = 40;
+const CLICK_SLACK: f32 = 4.;
 
 enum Drag {
     Select {
@@ -47,7 +36,12 @@ enum Drag {
         region: Bounds<Pixels>,
     },
     Resize(Handle),
-    Draw(Arrow),
+    Draw(Annotation),
+    Bar {
+        pressed: Point<Pixels>,
+        before: Point<Pixels>,
+        moved: bool,
+    },
 }
 
 pub struct ScreenView {
@@ -55,8 +49,10 @@ pub struct ScreenView {
     session: Entity<Session>,
     focus: FocusHandle,
     drag: Option<Drag>,
+    pointer: Option<Point<Pixels>>,
     cursor: CursorStyle,
     times: DragTimes,
+    typing: bool,
 }
 
 pub fn log_first_frame(triggered: Instant, window: &Window) {
@@ -79,14 +75,25 @@ impl ScreenView {
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&session, window, |view, session, window, cx| {
+            if view.typing && session.read(cx).writing.is_none() {
+                view.typing = false;
+                view.focus.focus(window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         Self {
             screen,
             session,
             focus,
             drag: None,
+            pointer: None,
             cursor: CursorStyle::Crosshair,
             times: DragTimes::default(),
+            typing: false,
         }
     }
 
@@ -94,41 +101,166 @@ impl ScreenView {
         self.screen.size
     }
 
-    fn selection<'a>(&self, cx: &'a gpui::App) -> Option<&'a Selection> {
+    fn selection<'a>(&self, cx: &'a App) -> Option<&'a Selection> {
         let selection = self.session.read(cx).selection.as_ref();
         selection.filter(|s| s.screen.image.id == self.screen.image.id)
     }
 
-    pub fn press(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+    fn change<R>(&self, cx: &mut App, change: impl FnOnce(&mut Session, &App) -> R) -> R {
+        self.session.update(cx, |session, cx| {
+            cx.notify();
+            change(session, cx)
+        })
+    }
+
+    pub fn press(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.prevent_default();
         let session = self.session.read(cx);
-        if session.copying {
+        if session.busy.is_some() || session.failure.is_some() {
             return;
         }
+        if session.style_open {
+            return self.close_style(window, cx);
+        }
+        if session.writing.is_some() {
+            return self.finish_text(cx);
+        }
+        self.focus.focus(window, cx);
+        let session = self.session.read(cx);
         let at = geometry::on_screen(pointer, self.screen.size, self.screen.scale);
         let start_over = session.selection.is_none();
-        let has_arrows = session
+        let has_drawing = session
             .selection
             .as_ref()
-            .is_some_and(|s| !s.arrows.is_empty());
+            .is_some_and(|s| !s.drawing.items().is_empty());
         let region = self.selection(cx).map(|s| s.region);
 
-        self.drag = if start_over {
-            Some(Drag::Select {
+        self.times = DragTimes::default();
+        if start_over {
+            self.drag = Some(Drag::Select {
                 start: at,
                 region: geometry::region_between(at, at),
-            })
+            });
         } else if let Some(handle) = region.and_then(|r| geometry::handle_at(r, pointer)) {
-            Some(Drag::Resize(handle))
+            self.drag = Some(Drag::Resize(handle));
         } else if region.is_some_and(|r| r.contains(&at)) {
-            Some(Drag::Draw(Arrow { from: at, to: at }))
-        } else {
-            if !has_arrows {
-                super::close(cx);
-            }
-            None
-        };
-        self.times = DragTimes::default();
+            self.use_tool(at, window, cx);
+        } else if !has_drawing {
+            super::close(cx);
+        }
         cx.notify();
+    }
+
+    fn use_tool(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let pen = *cx.global::<Pen>();
+        let to = to_draw(at);
+        let Some(selection) = self.selection(cx) else {
+            return;
+        };
+        match pen.tool {
+            Tool::Text => self.start_text(at, None, window, cx),
+            Tool::Steps => {
+                if let Some(index) = selection.drawing.step_at(to) {
+                    let Shape::Step { at, .. } = selection.drawing.items()[index].annotation.shape
+                    else {
+                        return;
+                    };
+                    let at = point(px(at.x), px(at.y)) + LABEL_OFFSET;
+                    return self.start_text(at, Some(index), window, cx);
+                }
+                let step = pen.annotation(Shape::Step {
+                    at: to,
+                    number: selection.drawing.next_step(),
+                    label: String::new(),
+                });
+                self.add(step, cx);
+            }
+            Tool::ColorPicker => {
+                if let Some(color) = color_at(&self.screen.image, at, self.screen.scale) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(tools::hex(color)));
+                    self.run(Command::Color(color), window, cx);
+                }
+            }
+            tool => {
+                self.drag = tool
+                    .start(to)
+                    .map(|shape| Drag::Draw(pen.annotation(shape)));
+            }
+        }
+    }
+
+    fn add(&self, annotation: Annotation, cx: &mut App) {
+        let scale = self.screen.scale;
+        self.change(cx, |session, _| {
+            if let Some(selection) = &mut session.selection {
+                selection.drawing.add(annotation, scale);
+            }
+        });
+    }
+
+    fn start_text(
+        &mut self,
+        at: Point<Pixels>,
+        step: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(selection) = self.selection(cx) else {
+            return;
+        };
+        let label = step.map(|index| &selection.drawing.items()[index].annotation.shape);
+        let label = match label {
+            Some(Shape::Step { label, .. }) => label.clone(),
+            _ => String::new(),
+        };
+        let (name, placeholder) = text_names(step);
+        let room = selection.region;
+        let edge = point(px(1.), px(1.)) + TEXT_PADDING;
+        let least = room.origin + edge;
+        let most = room.bottom_right() - edge - point(NARROWEST_TEXT, TEXT_LINE);
+        let at = at.min(&most).max(&least);
+
+        let text = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx)
+                .submit_on_enter(true)
+                .auto_grow(1, MOST_LINES)
+                .soft_wrap(false)
+                .placeholder(placeholder)
+                .default_value(label);
+            state.set_accessibility(
+                InputAccessibility::new(Some(Role::MultilineTextInput))
+                    .with_label(Some(name.into())),
+            );
+            state.focus(window, cx);
+            state.select_all(window, cx);
+            state
+        });
+        cx.observe(&text, |_, _, cx| cx.notify()).detach();
+        self.typing = true;
+        self.change(cx, |session, _| {
+            session.writing = Some(Writing { text, at, step });
+        });
+    }
+
+    fn finish_text(&self, cx: &mut App) {
+        let pen = *cx.global::<Pen>();
+        self.change(cx, |session, cx| session.finish_text(pen, cx));
+    }
+
+    pub fn grab_bar(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.prevent_default();
+        if event.button == MouseButton::Left {
+            self.drag = Some(Drag::Bar {
+                pressed: event.position,
+                before: self.session.read(cx).bar_moved,
+                moved: false,
+            });
+        }
     }
 
     pub fn move_to(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
@@ -143,10 +275,22 @@ impl ScreenView {
                 return;
             }
             Some(Drag::Select { start, region }) => *region = geometry::region_between(*start, at),
-            Some(Drag::Draw(arrow)) => arrow.to = at,
+            Some(Drag::Draw(annotation)) => tools::drag_to(&mut annotation.shape, to_draw(at)),
+            Some(Drag::Bar {
+                pressed,
+                before,
+                moved,
+            }) => {
+                let by = pointer - *pressed;
+                *moved |= by.magnitude() > f64::from(CLICK_SLACK);
+                if *moved {
+                    let bar_moved = *before + by;
+                    self.change(cx, |session, _| session.bar_moved = bar_moved);
+                }
+            }
             Some(Drag::Resize(handle)) => {
                 let handle = *handle;
-                self.session.update(cx, |session, _| {
+                self.change(cx, |session, _| {
                     if let Some(selection) = &mut session.selection {
                         selection.region = geometry::resize(selection.region, handle, at);
                     }
@@ -166,29 +310,23 @@ impl ScreenView {
             Some(Drag::Select { region, .. }) => {
                 if geometry::is_selection(region) {
                     let screen = self.screen.clone();
-                    self.session.update(cx, |session, cx| {
+                    self.change(cx, |session, _| {
                         session.selection = Some(Selection {
                             screen,
                             region,
-                            arrows: Vec::new(),
+                            drawing: Drawing::default(),
                         });
-                        cx.notify();
                     });
                 }
                 "selecting"
             }
-            Some(Drag::Draw(arrow)) => {
-                if arrow.from != arrow.to
-                    && let Some(layer) = arrow.layer(self.screen.scale)
-                {
-                    self.session.update(cx, |session, _| {
-                        if let Some(selection) = &mut session.selection {
-                            selection.arrows.push((arrow, layer));
-                        }
-                    });
+            Some(Drag::Draw(annotation)) => {
+                if tools::is_big_enough(&annotation.shape) {
+                    self.add(annotation, cx);
                 }
                 "drawing"
             }
+            Some(Drag::Bar { .. }) => "moving the bar",
             _ => "resizing",
         };
         std::mem::take(&mut self.times).report(what);
@@ -196,7 +334,7 @@ impl ScreenView {
         cx.notify();
     }
 
-    fn cursor_at(&self, pointer: Point<Pixels>, cx: &gpui::App) -> CursorStyle {
+    fn cursor_at(&self, pointer: Point<Pixels>, cx: &App) -> CursorStyle {
         if self.session.read(cx).selection.is_none() {
             return CursorStyle::Crosshair;
         }
@@ -205,79 +343,321 @@ impl ScreenView {
         };
         match geometry::handle_at(selection.region, pointer) {
             Some(handle) => geometry::handle_cursor(handle),
-            None if selection.region.contains(&pointer) => CursorStyle::Crosshair,
-            None => CursorStyle::Arrow,
+            None if !selection.region.contains(&pointer) => CursorStyle::Arrow,
+            None if cx.global::<Pen>().tool == Tool::Text => CursorStyle::IBeam,
+            None => CursorStyle::Crosshair,
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn hover(&mut self, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        if self.pointer != pointer {
+            self.pointer = pointer;
+            if cx.global::<Pen>().tool == Tool::ColorPicker {
+                cx.notify();
+            }
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        let command = key.modifiers.secondary(cx) && !key.modifiers.shift && !key.modifiers.alt;
-        match key.key.as_str() {
-            "escape" => super::close(cx),
-            "c" if command => self.copy(cx),
-            "z" if command => self.session.update(cx, |session, cx| {
-                if let Some(selection) = &mut session.selection
-                    && !session.copying
-                {
-                    selection.arrows.pop();
-                    cx.notify();
-                }
-            }),
-            _ => {}
+        let session = self.session.read(cx);
+        let typing = session.writing.as_ref();
+        if typing.is_some_and(|writing| writing.text.read(cx).is_composing()) {
+            return;
+        }
+        if key.key == "escape" && !key.modifiers.modified() {
+            return self.step_back(window, cx);
+        }
+        if typing.is_some() && key.key == "enter" && !key.modifiers.shift {
+            cx.stop_propagation();
+            return self.finish_text(cx);
+        }
+        if session.failure.is_some() {
+            match key.key.as_str() {
+                "enter" if self.focus.is_focused(window) => self.finish(Goal::Copy, window, cx),
+                "tab" => message::next_control(event, window, cx),
+                _ => {}
+            }
+            return;
+        }
+        let command = session.shortcuts.find(key);
+        if typing.is_some() {
+            let is_chord = key.modifiers.platform || key.modifiers.control;
+            let works = matches!(command, Some(Command::Save | Command::Copy | Command::Quit));
+            if !is_chord || !works {
+                return;
+            }
+        }
+        match command {
+            Some(Command::Cancel) => self.step_back(window, cx),
+            Some(command) => self.run(command, window, cx),
+            None if key.key == "tab" => message::next_control(event, window, cx),
+            None => {}
         }
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) {
+    fn step_back(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.read(cx);
+        if session.failure.is_some() {
+            self.change(cx, |session, _| session.failure = None);
+        } else if session.style_open {
+            self.close_style(window, cx);
+        } else if session.writing.is_some() {
+            self.change(cx, |session, _| session.writing = None);
+        } else {
+            super::close(cx);
+        }
+    }
+
+    fn close_style(&self, window: &mut Window, cx: &mut App) {
+        let was_open = self.change(cx, |session, _| std::mem::take(&mut session.style_open));
+        if was_open && self.session.read(cx).writing.is_none() {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    pub fn click(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.drag, Some(Drag::Bar { moved: true, .. })) {
+            return;
+        }
+        self.run(command, window, cx);
+    }
+
+    fn run(&self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let drawing = matches!(
+            self.drag,
+            Some(Drag::Select { .. } | Drag::Resize(_) | Drag::Draw(_))
+        );
+        if drawing && command != Command::Quit {
+            return;
+        }
+        match command {
+            Command::Color(color) => cx.global_mut::<Pen>().color = color,
+            Command::Width(width) => cx.global_mut::<Pen>().width = width,
+            Command::ToggleStyle => {
+                return self.change(cx, |session, _| {
+                    session.style_open = !session.style_open;
+                });
+            }
+            Command::Tool(tool) => {
+                self.finish_text(cx);
+                cx.global_mut::<Pen>().tool = tool;
+                self.close_style(window, cx);
+            }
+            Command::Undo | Command::Redo => {
+                if self.session.read(cx).busy.is_some() {
+                    return;
+                }
+                self.finish_text(cx);
+                self.close_style(window, cx);
+                self.change(cx, |session, _| {
+                    if let Some(selection) = &mut session.selection {
+                        match command {
+                            Command::Undo => selection.drawing.undo(),
+                            _ => selection.drawing.redo(),
+                        }
+                    }
+                });
+            }
+            Command::Copy => self.finish(Goal::Copy, window, cx),
+            Command::Save => self.finish(Goal::Save, window, cx),
+            Command::Cancel => super::close(cx),
+            Command::Quit => cx.quit(),
+        }
+        cx.notify();
+    }
+
+    fn finish(&self, goal: Goal, window: &mut Window, cx: &mut Context<Self>) {
         let started = Instant::now();
-        let job = self.session.update(cx, |session, _| {
-            let selection = session.selection.as_ref().filter(|_| !session.copying)?;
-            let screen = selection.screen.clone();
-            let region = selection.region;
-            let arrows: Vec<_> = selection.arrows.iter().map(|(arrow, _)| *arrow).collect();
-            session.copying = true;
-            Some(move || {
-                let image = compose(&screen.image, region, &arrows, screen.scale)
-                    .ok_or_else(|| "the selection is empty".to_string())?;
-                copy_image_to_clipboard(&image).map_err(|error| error.to_string())
+        if self.session.read(cx).busy.is_some() {
+            return;
+        }
+        self.finish_text(cx);
+        self.close_style(window, cx);
+        let job = self.change(cx, |session, _| {
+            let picture = session.selection.as_ref()?.picture();
+            session.busy = Some(goal);
+            session.failure = None;
+            let config = session.config.clone();
+            Some(move || match picture() {
+                Some(image) => goal.run(image, &config),
+                None => Err("The selection is empty.".into()),
             })
         });
         let Some(job) = job else { return };
-        let copied = cx.background_spawn(async move { job() });
-        cx.spawn(async move |view, cx| {
-            let copied = copied.await;
-            let _ = view.update(cx, |view, cx| match copied {
+        let done = cx.background_spawn(async move { job() });
+        cx.spawn_in(window, async move |view, cx| {
+            let done = done.await;
+            let _ = view.update_in(cx, |view, window, cx| match done {
                 Ok(()) => {
-                    eprintln!("[timing] copied: {:.1} ms", ms(started));
+                    eprintln!("[timing] {goal:?} finished: {:.1} ms", ms(started));
                     super::close(cx);
                 }
-                Err(error) => {
-                    eprintln!("Could not copy: {error}");
-                    view.session
-                        .update(cx, |session, _| session.copying = false);
+                Err(reason) => {
+                    view.focus.focus(window, cx);
+                    view.change(cx, |session, _| {
+                        session.busy = None;
+                        session.failure = Some((goal, reason));
+                    });
                 }
             });
         })
         .detach();
     }
+
+    fn bar(&self, look: Look, cx: &App) -> Option<Bar> {
+        let selection = self.selection(cx)?;
+        let session = self.session.read(cx);
+        let hidden = matches!(self.drag, Some(Drag::Select { .. } | Drag::Resize(_)));
+        if hidden || session.failure.is_some() {
+            return None;
+        }
+        Some(Bar {
+            bounds: bar::place(selection.region, self.screen.size, session.bar_moved),
+            screen: self.screen.size,
+            look,
+            pen: *cx.global::<Pen>(),
+            shortcuts: session.shortcuts.clone(),
+            can_undo: selection.drawing.can_undo(),
+            can_redo: selection.drawing.can_redo(),
+            busy: session.busy,
+            style_open: session.style_open,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn bar_bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        let look = Look::light();
+        self.bar(look, cx).map(|bar| bar.bounds)
+    }
+
+    fn text_box(&self, window: &Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+        let selection = self.selection(cx)?;
+        let writing = self.session.read(cx).writing.as_ref()?;
+        let color = match writing.step {
+            Some(index) => {
+                let [r, g, b, _] = selection.drawing.items()[index].annotation.color;
+                [r, g, b]
+            }
+            None => cx.global::<Pen>().color,
+        };
+        let at = writing.at - TEXT_PADDING - point(px(1.), px(1.));
+        let state = writing.text.clone();
+        let value = state.read(cx).value();
+        let shown = if value.is_empty() {
+            text_names(writing.step).1
+        } else {
+            &value
+        };
+        let run = window.text_style().to_run(0);
+        let width = shown.lines().map(|line| {
+            let run = TextRun {
+                len: line.len(),
+                ..run.clone()
+            };
+            let text = line.to_string().into();
+            let shaped = window
+                .text_system()
+                .shape_line(text, px(TEXT_SIZE), &[run], None);
+            shaped.width()
+        });
+        let width = width.fold(px(0.), Pixels::max) + CARET_ROOM;
+        let room = self.screen.size.width - writing.at.x - px(8.);
+        let ink = bar::solid(color);
+        state.update(cx, |state, _| {
+            state.set_editor_style(InputEditorStyle {
+                foreground: ink,
+                caret: ink,
+                muted_foreground: ink.opacity(0.6),
+                selection: ink.opacity(0.25),
+                ..Default::default()
+            });
+        });
+        let paper = if color == [255; 3] { black() } else { white() };
+        Some(
+            div()
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .occlude()
+                .px(TEXT_PADDING.x)
+                .py(TEXT_PADDING.y)
+                .border_1()
+                .border_dashed()
+                .border_color(ink)
+                .text_color(ink)
+                .bg(paper.opacity(0.6))
+                .text_size(px(TEXT_SIZE))
+                .line_height(TEXT_LINE)
+                .child(div().w(width.min(room)).child(Textarea::new(&state))),
+        )
+    }
+
+    fn picker_box(&self, look: Look, cx: &App) -> Option<impl IntoElement + use<>> {
+        let region = self.selection(cx)?.region;
+        let session = self.session.read(cx);
+        let picking = cx.global::<Pen>().tool == Tool::ColorPicker
+            && self.drag.is_none()
+            && session.busy.is_none()
+            && session.failure.is_none();
+        let pointer = self
+            .pointer
+            .filter(|pointer| picking && region.contains(pointer))?;
+        let color = color_at(&self.screen.image, pointer, self.screen.scale)?;
+        Some(bar::picker_box(pointer, color, look))
+    }
+
+    fn failure(&self, look: Look, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.selection(cx)?;
+        let (goal, reason) = self.session.read(cx).failure.clone()?;
+        let (title, fix) = match goal {
+            Goal::Save => ("The screenshot wasn’t saved", "Copy instead"),
+            Goal::Copy => ("The screenshot wasn’t copied", "Try again"),
+        };
+        let keep = message::button("Keep editing", look)
+            .on_click(cx.listener(|view, _, window, cx| view.step_back(window, cx)));
+        let fix = message::solid_button(fix, look)
+            .on_click(cx.listener(|view, _, window, cx| view.finish(Goal::Copy, window, cx)));
+        let text = format!("{reason} Your drawing is still here.");
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(message::card(look, title, text, keep, fix)),
+        )
+    }
 }
 
 impl Render for ScreenView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::new(&self.session.read(cx).config, window);
         let selection = self.selection(cx);
         let region = match &self.drag {
             Some(Drag::Select { region, .. }) => Some(*region),
             _ => selection.map(|s| s.region),
         };
         let mut layers: Vec<Layer> = selection.map_or_else(Vec::new, |s| {
-            s.arrows.iter().map(|(_, layer)| layer.clone()).collect()
+            s.drawing.items().iter().map(|i| i.layer.clone()).collect()
         });
-        if let Some(Drag::Draw(arrow)) = &self.drag {
-            layers.extend(arrow.layer(self.screen.scale));
+        if let Some(Drag::Draw(annotation)) = &self.drag {
+            layers.extend(layer(annotation, self.screen.scale));
         }
         let show_handles = selection.is_some();
         let screen = self.screen.clone();
         let cursor = self.cursor;
+        let dragging = self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| !matches!(drag, Drag::Bar { .. }));
+        let bar = self.bar(look, cx);
+        let bar_bounds = bar.as_ref().map(|bar| bar.bounds);
+        let bar = bar.map(|bar| bar.render(window, cx));
+        let text_box = self.text_box(window, cx);
+        let failure = self.failure(look, cx);
         let view = cx.entity();
 
         div()
@@ -286,32 +666,54 @@ impl Render for ScreenView {
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|view, event: &MouseDownEvent, _, cx| view.press(event.position, cx)),
+                cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                    view.press(event.position, window, cx);
+                }),
             )
             .child(
                 canvas(
-                    |_, _, _| {},
-                    move |_, (), window, cx| {
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |_, hitbox, window, cx| {
                         paint(&screen, region, &layers, show_handles, window);
-                        window.set_window_cursor_style(cursor);
-                        listen(&view, window);
+                        if dragging {
+                            window.set_window_cursor_style(cursor);
+                        } else {
+                            window.set_cursor_style(cursor, &hitbox);
+                        }
+                        listen(&view, hitbox, window);
                         view.update(cx, |view, _| view.times.painted());
                     },
                 )
                 .size_full(),
             )
-            .children(region.map(|region| size_label(region, &self.screen)))
+            .children(region.map(|region| size_label(region, bar_bounds, &self.screen)))
+            .children(text_box)
+            .children(bar.into_iter().flatten())
+            .children(self.picker_box(look, cx))
+            .children(failure)
     }
 }
 
-fn listen(view: &Entity<ScreenView>, window: &mut Window) {
+fn text_names(step: Option<usize>) -> (&'static str, &'static str) {
+    match step {
+        Some(_) => ("Step label", "Label (optional)"),
+        None => ("Text", "Type text…"),
+    }
+}
+
+fn listen(view: &Entity<ScreenView>, hitbox: Hitbox, window: &mut Window) {
     let moved = view.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase.bubble() {
-            if event.pressed_button.is_none() && !window.is_window_active() {
-                window.activate_window();
-            }
-            moved.update(cx, |view, cx| view.move_to(event.position, cx));
+            let on_canvas = hitbox.is_hovered(window).then_some(event.position);
+            moved.update(cx, |view, cx| {
+                let typing = view.session.read(cx).writing.is_some();
+                if event.pressed_button.is_none() && !typing && !window.is_window_active() {
+                    window.activate_window();
+                }
+                view.hover(on_canvas, cx);
+                view.move_to(event.position, cx);
+            });
         }
     });
     let released = view.clone();
@@ -365,12 +767,18 @@ fn paint(
     }
 }
 
-fn size_label(region: Bounds<Pixels>, screen: &Screen) -> impl IntoElement {
+fn size_label(
+    region: Bounds<Pixels>,
+    bar: Option<Bounds<Pixels>>,
+    screen: &Screen,
+) -> impl IntoElement {
     const WIDTH: Pixels = px(120.);
     let pixels = geometry::to_pixels(region, screen.scale).size;
     let left = (region.center().x - WIDTH / 2.).clamp(px(2.), screen.size.width - WIDTH - px(2.));
     let above = region.top() - px(26.);
-    let top = if above < px(2.) {
+    let place = Bounds::new(point(left, above), size(WIDTH, px(20.)));
+    let covered = bar.is_some_and(|bar| bar.intersects(&place));
+    let top = if above < px(2.) || covered {
         region.top() + px(6.)
     } else {
         above
@@ -390,105 +798,8 @@ fn size_label(region: Bounds<Pixels>, screen: &Screen) -> impl IntoElement {
                 .text_color(white())
                 .text_size(px(11.))
                 .line_height(px(16.))
-                .font_family(if cfg!(target_os = "macos") {
-                    "Menlo"
-                } else {
-                    "Consolas"
-                })
+                .font_family(MONO)
                 .whitespace_nowrap()
                 .child(format!("{} × {}", pixels.width, pixels.height)),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
-    use image::RgbaImage;
-
-    use super::*;
-    use crate::overlay::{self, Overlay, picture::to_gpui};
-
-    fn at(x: f32, y: f32) -> Point<Pixels> {
-        point(px(x), px(y))
-    }
-
-    fn open(cx: &mut TestAppContext) -> (Entity<ScreenView>, &mut VisualTestContext) {
-        cx.update(overlay::init);
-        let screen = Screen::new(
-            to_gpui(RgbaImage::new(1600, 1200)),
-            size(px(800.), px(600.)),
-        );
-        let session = cx.new(|_| Session::default());
-        let (view, cx) =
-            cx.add_window_view(|window, cx| ScreenView::new(screen, session, window, cx));
-        cx.update(|window, cx| {
-            let handle = window.window_handle();
-            cx.global_mut::<Overlay>().windows.push(handle);
-        });
-        cx.run_until_parked();
-        (view, cx)
-    }
-
-    fn drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
-        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
-    }
-
-    fn region(view: &Entity<ScreenView>, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
-        view.read_with(cx, |view, cx| view.selection(cx).map(|s| s.region))
-    }
-
-    fn arrow_count(view: &Entity<ScreenView>, cx: &mut VisualTestContext) -> usize {
-        view.read_with(cx, |view, cx| {
-            view.selection(cx).map_or(0, |s| s.arrows.len())
-        })
-    }
-
-    fn is_open(cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        !cx.windows().is_empty()
-    }
-
-    #[gpui::test]
-    fn select_past_the_edge_then_resize(cx: &mut TestAppContext) {
-        let (view, cx) = open(cx);
-        drag(at(100., 100.), at(103., 103.), cx);
-        assert_eq!(region(&view, cx), None);
-        drag(at(100., 100.), at(900., 300.), cx);
-        assert_eq!(
-            region(&view, cx),
-            Some(Bounds::from_corners(at(100., 100.), at(800., 300.)))
-        );
-        drag(at(100., 100.), at(50., 60.), cx);
-        assert_eq!(
-            region(&view, cx),
-            Some(Bounds::from_corners(at(50., 60.), at(800., 300.)))
-        );
-    }
-
-    #[gpui::test]
-    fn draw_undo_and_click_outside(cx: &mut TestAppContext) {
-        let (view, cx) = open(cx);
-        drag(at(100., 100.), at(500., 400.), cx);
-        drag(at(200., 200.), at(200., 200.), cx);
-        assert_eq!(arrow_count(&view, cx), 0);
-        drag(at(200., 200.), at(300., 300.), cx);
-        assert_eq!(arrow_count(&view, cx), 1);
-
-        drag(at(700., 500.), at(700., 500.), cx);
-        assert!(is_open(cx), "a stray click threw the arrow away");
-
-        cx.simulate_keystrokes("secondary-z");
-        assert_eq!(arrow_count(&view, cx), 0);
-        cx.simulate_mouse_down(at(700., 500.), MouseButton::Left, Modifiers::default());
-        assert!(!is_open(cx));
-    }
-
-    #[gpui::test]
-    fn escape_closes(cx: &mut TestAppContext) {
-        let (_, cx) = open(cx);
-        cx.simulate_keystrokes("escape");
-        assert!(!is_open(cx));
-    }
 }

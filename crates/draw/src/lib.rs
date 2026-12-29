@@ -3,6 +3,7 @@ mod text;
 
 use image::RgbaImage;
 
+pub use shapes::step_radius;
 pub use text::text_size;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -78,8 +79,15 @@ pub fn render(annotation: &Annotation, scale: f32) -> Option<Layer> {
     shapes::render(annotation, scale)
 }
 
-pub fn composite(base: &mut RgbaImage, annotations: &[Annotation], scale: f32) {
-    for layer in annotations.iter().filter_map(|a| render(a, scale)) {
+pub fn composite(
+    base: &mut RgbaImage,
+    annotations: &[Annotation],
+    scale: f32,
+    base_origin: (i32, i32),
+) {
+    for mut layer in annotations.iter().filter_map(|a| render(a, scale)) {
+        layer.x -= base_origin.0;
+        layer.y -= base_origin.1;
         blend_rounded(base, &layer);
     }
 }

@@ -1,10 +1,13 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ClickEvent, Context, FocusHandle, FontWeight, KeyDownEvent, Render, Role, Window, black,
-    div, prelude::*, px, rgb, white,
+    App, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, Render, Role,
+    SharedString, Stateful, Window, black, div, prelude::*, px,
 };
 use snapforge_capture::capture;
+use snapforge_storage::config::AppConfig;
+
+use crate::look::{FONT, HEIGHT, Look, RADIUS};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Problem {
@@ -14,14 +17,26 @@ pub enum Problem {
 
 pub struct MessageView {
     problem: Problem,
+    config: AppConfig,
     focus: FocusHandle,
 }
 
 impl MessageView {
-    pub fn new(problem: Problem, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        problem: Problem,
+        config: AppConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        Self { problem, focus }
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
+        Self {
+            problem,
+            config,
+            focus,
+        }
     }
 
     fn fix(&self, cx: &mut App) {
@@ -29,9 +44,11 @@ impl MessageView {
         match self.problem {
             Problem::Permission => {
                 capture::request_permission();
-                cx.open_url(
-                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-                );
+                cx.open_url(if cfg!(windows) {
+                    "ms-settings:privacy-graphicscaptureprogrammatic"
+                } else {
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+                });
             }
             Problem::Failed => cx
                 .spawn(async move |cx| {
@@ -42,11 +59,26 @@ impl MessageView {
                 .detach(),
         }
     }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "escape" => super::close(cx),
+            "enter" if self.focus.is_focused(window) => self.fix(cx),
+            "tab" => next_control(event, window, cx),
+            _ => {}
+        }
+    }
 }
 
 impl Render for MessageView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let look = Look::new(&self.config, window);
         let (title, text, fix) = match self.problem {
+            Problem::Permission if cfg!(windows) => (
+                "Windows blocked the capture",
+                "Screen capture is turned off for apps on this PC. Turn it on in Settings, then try again.",
+                "Open Settings",
+            ),
             Problem::Permission => (
                 "Snapforge can’t see your screen yet",
                 "Turn on Snapforge in System Settings → Privacy & Security → Screen Recording, then try again.",
@@ -58,72 +90,102 @@ impl Render for MessageView {
                 "Try again",
             ),
         };
-        let button = |label: &'static str| {
-            div()
-                .id(label)
-                .role(Role::Button)
-                .aria_label(label)
-                .cursor_pointer()
-                .px(px(14.))
-                .py(px(7.))
-                .rounded(px(6.))
-                .border_1()
-                .child(label)
-        };
+        let shade = black().opacity(0.4);
         div()
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(black().opacity(0.4))
+            .bg(shade)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, _, cx| {
-                match event.keystroke.key.as_str() {
-                    "escape" => super::close(cx),
-                    "enter" => view.fix(cx),
-                    _ => {}
-                }
-            }))
-            .child(
-                div()
-                    .w(px(400.))
-                    .px(px(20.))
-                    .py(px(18.))
-                    .bg(rgb(0x0013_161c))
-                    .border_1()
-                    .border_color(rgb(0x003a_4460))
-                    .rounded(px(10.))
-                    .text_size(px(13.))
-                    .text_color(rgb(0x00e8_ecf4))
-                    .child(
-                        div()
-                            .mb(px(6.))
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
-                    )
-                    .child(div().mb(px(14.)).text_color(rgb(0x008b_95ab)).child(text))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.))
-                            .child(
-                                button(fix)
-                                    .bg(rgb(0x0025_63eb))
-                                    .border_color(rgb(0x0025_63eb))
-                                    .text_color(white())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .on_click(
-                                        cx.listener(|view, _: &ClickEvent, _, cx| view.fix(cx)),
-                                    ),
-                            )
-                            .child(
-                                button("Close")
-                                    .bg(rgb(0x0019_1d26))
-                                    .border_color(rgb(0x0026_2d3d))
-                                    .on_click(|_, _, cx| super::close(cx)),
-                            ),
-                    ),
-            )
+            .on_key_down(cx.listener(Self::key))
+            .child(card(
+                look,
+                title,
+                text,
+                button("Close", look).on_click(|_, _, cx| super::close(cx)),
+                solid_button(fix, look)
+                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.fix(cx))),
+            ))
     }
+}
+
+pub fn next_control(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if event.keystroke.modifiers.shift {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+}
+
+pub fn card(
+    look: Look,
+    title: &'static str,
+    text: impl Into<SharedString>,
+    left: Stateful<Div>,
+    right: Stateful<Div>,
+) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id("message")
+        .role(Role::AlertDialog)
+        .aria_label(title)
+        .aria_description(text.clone())
+        .occlude()
+        .w(px(400.))
+        .rounded(RADIUS)
+        .bg(look.surface)
+        .shadow(look.window_shadow())
+        .font_family(FONT)
+        .text_size(px(13.))
+        .line_height(px(20.))
+        .text_color(look.text)
+        .child(
+            div()
+                .px(px(20.))
+                .py(px(16.))
+                .child(
+                    div()
+                        .mb(px(4.))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .child(div().text_color(look.muted).child(text)),
+        )
+        .child(
+            div()
+                .flex()
+                .border_t_1()
+                .border_color(look.line)
+                .child(left.rounded_bl(RADIUS))
+                .child(right.rounded_br(RADIUS)),
+        )
+}
+
+pub fn button(label: &'static str, look: Look) -> Stateful<Div> {
+    plain_button(label, look).hover(|style| style.bg(look.hover))
+}
+
+pub fn solid_button(label: &'static str, look: Look) -> Stateful<Div> {
+    plain_button(label, look)
+        .bg(look.solid)
+        .text_color(look.on_solid)
+        .font_weight(FontWeight::MEDIUM)
+        .hover(|style| style.opacity(0.9))
+}
+
+fn plain_button(label: &'static str, look: Look) -> Stateful<Div> {
+    div()
+        .id(label)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .focus_visible(|style| style.shadow(look.focus_ring()))
+        .flex_1()
+        .h(HEIGHT)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(label)
 }

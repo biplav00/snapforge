@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod look;
 mod overlay;
 mod platform;
 
@@ -14,6 +15,8 @@ fn main() {
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx| {
             cx.set_activation_policy(ActivationPolicy::Accessory);
+            look::load_font(cx);
+            gpui_kit::base::init(cx);
             overlay::init(cx);
             if let Err(error) = listen_for_hotkey(cx) {
                 eprintln!("The shortcut is not available: {error}");

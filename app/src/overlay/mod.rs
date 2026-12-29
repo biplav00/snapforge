@@ -1,9 +1,17 @@
+mod bar;
+mod drawing;
+mod finish;
 mod geometry;
 mod message;
 mod picture;
 mod screen;
 mod selftest;
+mod session;
+mod shortcuts;
+#[cfg(test)]
+mod tests;
 mod timing;
+mod tools;
 
 use std::rc::Rc;
 use std::time::Instant;
@@ -13,11 +21,14 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use snapforge_capture::capture;
+use snapforge_storage::config::AppConfig;
 
 use crate::platform;
 use message::{MessageView, Problem};
-use screen::{Screen, ScreenView, Session};
+use screen::ScreenView;
+use session::{Screen, Session};
 use timing::ms;
+use tools::Pen;
 
 struct Overlay {
     opening: Task<()>,
@@ -27,6 +38,7 @@ struct Overlay {
 impl Global for Overlay {}
 
 pub fn init(cx: &mut App) {
+    cx.set_global(Pen::default());
     cx.set_global(Overlay {
         opening: Task::ready(()),
         windows: Vec::new(),
@@ -80,13 +92,23 @@ async fn capture_and_show(triggered: Instant, cx: &mut AsyncApp) -> anyhow::Resu
             })
         })
         .collect();
+    let config = cx.background_spawn(async {
+        AppConfig::load().unwrap_or_else(|error| {
+            eprintln!("Could not read the settings: {error}");
+            AppConfig::default()
+        })
+    });
     let mut contents = Vec::new();
     for capture in captures {
         contents.push(capture.await);
     }
+    let config = config.await;
     eprintln!("[timing] captures done: {:.1} ms", ms(triggered));
 
-    let session = cx.new(|_| Session::default());
+    let session = {
+        let config = config.clone();
+        cx.new(|_| Session::new(config))
+    };
     let mut windows = Vec::new();
     for (display, content) in displays.iter().zip(contents) {
         let options = window_options(display, content.is_err());
@@ -104,14 +126,16 @@ async fn capture_and_show(triggered: Instant, cx: &mut AsyncApp) -> anyhow::Resu
                 .await?
                 .into()
             }
-            Err(problem) => cx
-                .update(|cx| {
+            Err(problem) => {
+                let config = config.clone();
+                cx.update(|cx| {
                     cx.open_window(options, move |window, cx| {
-                        cx.new(|cx| MessageView::new(problem, window, cx))
+                        cx.new(|cx| MessageView::new(problem, config, window, cx))
                     })
                 })
                 .await?
-                .into(),
+                .into()
+            }
         };
         cx.update(|cx| cx.global_mut::<Overlay>().windows.push(window));
         platform::cover_display_outside_app_update(cx, window, size);

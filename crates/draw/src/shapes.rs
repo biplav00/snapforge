@@ -54,13 +54,19 @@ pub fn render(annotation: &Annotation, scale: f32) -> Option<Layer> {
 }
 
 fn straight_alpha(mut data: Vec<u8>) -> Vec<u8> {
-    for [r, g, b, a] in data.as_chunks_mut::<4>().0 {
-        if !matches!(*a, 0 | 255) {
-            let alpha = u32::from(*a);
-            for c in [r, g, b] {
+    let mut last = ([0; 4], [0; 4]);
+    for pixel in data.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if matches!(alpha, 0 | 255) {
+            continue;
+        }
+        if *pixel != last.0 {
+            last = (*pixel, *pixel);
+            for c in &mut last.1[..3] {
                 *c = ((u32::from(*c) * 255 + alpha / 2) / alpha) as u8;
             }
         }
+        *pixel = last.1;
     }
     data
 }
@@ -176,7 +182,7 @@ fn plan(annotation: &Annotation, scale: f32) -> Option<Vec<Op>> {
         }
         Shape::Step { at, number, label } => {
             let at = px(*at)?;
-            let radius = 8.0 + points * 3.0;
+            let radius = step_radius(points);
             let circle = PathBuilder::from_circle(at.x, at.y, radius * scale)?;
             ops.push(Op::Fill(circle, color));
 
@@ -207,6 +213,10 @@ fn plan(annotation: &Annotation, scale: f32) -> Option<Vec<Op>> {
         }
     }
     Some(ops)
+}
+
+pub fn step_radius(width: f32) -> f32 {
+    8.0 + width * 3.0
 }
 
 fn rect(a: Px, b: Px) -> Option<Rect> {
