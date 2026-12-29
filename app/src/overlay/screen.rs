@@ -431,9 +431,6 @@ impl ScreenView {
 
     fn step_back(&self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.read(cx);
-        if session.busy == Some(Goal::Record) {
-            return;
-        }
         if session.failure.is_some() {
             self.change(cx, |session, _| session.failure = None);
         } else if session.style_open {
@@ -596,7 +593,7 @@ impl ScreenView {
         let here = window.window_handle();
         cx.defer(move |cx| {
             super::hide_from_capture(cx);
-            recorder::start(place, &config, cx, move |reason, cx| {
+            recorder::start(place, &config, here, cx, move |reason, cx| {
                 session.update(cx, |session, cx| {
                     session.busy = None;
                     session.failure = Some((Goal::Record, reason));

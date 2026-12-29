@@ -445,6 +445,18 @@ fn choosing_an_area_to_record(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_slow_start_can_be_cancelled(cx: &mut TestAppContext) {
+    let mut test = open_for(Area::Record, AppConfig::default(), cx);
+    test.drag(at(50., 100.), at(750., 400.));
+    test.session.update(test.cx, |session, _| {
+        session.busy = Some(super::finish::Goal::Record);
+    });
+    assert!(record_bar(&mut test).unwrap().starting);
+    test.keys("escape");
+    assert!(!test.is_open());
+}
+
+#[gpui::test]
 fn a_recording_that_cannot_start_says_why(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let mut test = open_for(Area::Record, cannot_record(folder.path()), cx);

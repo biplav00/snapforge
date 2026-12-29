@@ -5,7 +5,7 @@ How `app/src/recorder/` and the record mode of the overlay work, and why. The lo
 ## Choosing what to record
 
 - Record opens the same overlay as a screenshot (`Area::Record`), with a different bar and no drawing. So selecting, resizing and moving the bar work the same in both.
-- The overlay stays open until the video has started. If it can't start, the reason is shown there and "Try again" keeps the chosen area.
+- The overlay stays open until the video has started. If it can't start, the reason is shown there and "Try again" keeps the chosen area. Esc still closes it while the video is starting, so a start that gets stuck can't lock the screen. A recording that begins after that is thrown away.
 - The overlay windows are taken out of screen captures just before the start. Otherwise the first frames would show the dimmed screen.
 
 ## The bar and the line

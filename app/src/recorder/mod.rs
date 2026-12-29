@@ -140,6 +140,7 @@ pub fn quit_after_saving(cx: &mut App) -> bool {
 pub fn start(
     place: Place,
     config: &AppConfig,
+    chooser: AnyWindowHandle,
     cx: &mut App,
     failed: impl FnOnce(String, &mut App) + 'static,
 ) {
@@ -154,6 +155,9 @@ pub fn start(
                 return cx.update(|cx| failed(explain(&error), cx));
             }
         };
+        if chooser.update(cx, |_, _, _| ()).is_err() {
+            return cx.background_spawn(async move { discard(handle) }).await;
+        }
         cx.update(|cx| {
             overlay::close(cx);
             current(cx).update(cx, |recorder, cx| recorder.begin(handle, cx));
@@ -275,6 +279,14 @@ impl Recorder {
             });
         })
         .detach();
+    }
+}
+
+fn discard(handle: RecordingHandle) {
+    let path = handle.output_path().to_path_buf();
+    drop(handle);
+    if let Err(error) = std::fs::remove_file(&path) {
+        tracing::warn!("Could not remove a cancelled recording: {error}");
     }
 }
 
