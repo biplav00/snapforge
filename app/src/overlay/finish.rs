@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::io;
+use std::path::Path;
 
 use image::RgbaImage;
 use jiff::civil::DateTime;
@@ -17,17 +18,17 @@ impl Goal {
     pub fn run(self, image: RgbaImage, config: &AppConfig) -> Result<(), String> {
         match self {
             Goal::Copy => copy_image_to_clipboard(&image).map_err(|error| {
-                eprintln!("Could not copy: {error}");
+                tracing::error!("Could not copy: {error}");
                 "Another app may be using the clipboard.".into()
             }),
             Goal::Save => {
                 let request = request(image, config, jiff::ZonedDateTime::now().datetime());
                 let saved = save_prerendered(request).map_err(|error| {
-                    eprintln!("Could not save: {error}");
+                    tracing::error!("Could not save: {error}");
                     reason(&error)
                 })?;
-                if let Some(error) = saved.clipboard_error {
-                    eprintln!("Saved, but not copied: {error}");
+                if let Some(name) = saved.saved_path.as_deref().and_then(Path::file_name) {
+                    tracing::info!("Saved {}", name.display());
                 }
                 Ok(())
             }
@@ -50,7 +51,7 @@ fn request(image: RgbaImage, config: &AppConfig, now: DateTime) -> SavePrerender
     }
 }
 
-fn file_name(pattern: &str, extension: &str, now: DateTime) -> String {
+pub fn file_name(pattern: &str, extension: &str, now: DateTime) -> String {
     let (date, time) = (now.strftime("%Y-%m-%d"), now.strftime("%H-%M-%S"));
     let name = pattern
         .replace("{date}", &date.to_string())

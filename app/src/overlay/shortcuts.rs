@@ -1,4 +1,5 @@
 use gpui::{Keystroke, Modifiers};
+use serde_json::{Map, Value};
 use snapforge_storage::config::AppConfig;
 
 use super::tools::{SIZES, TOOLS, Tool};
@@ -22,52 +23,158 @@ pub enum Command {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Chord {
+pub struct Chord {
     key: String,
     modifiers: Modifiers,
+}
+
+pub struct Row {
+    pub section: &'static str,
+    pub id: &'static str,
+    pub name: &'static str,
+    default: &'static str,
+    command: Option<Command>,
+}
+
+pub fn rows() -> Vec<Row> {
+    let row = |section, id, name, default, command| Row {
+        section,
+        id,
+        name,
+        default,
+        command,
+    };
+    let global = |id, name, default| row("global", id, name, default, None);
+    let action = |id, name, default, command| row("actions", id, name, default, Some(command));
+    let mut rows = vec![
+        global("screenshot", "Screenshot", "Cmd+Shift+S"),
+        global("fullscreen", "Capture fullscreen", "Cmd+Shift+F"),
+        global("record", "Record", "Cmd+Shift+R"),
+        global("history", "History", "Cmd+Shift+H"),
+        global("preferences", "Preferences", ""),
+        action("save", "Save", "Cmd+S", Command::Save),
+        action("copy", "Copy", "Cmd+C", Command::Copy),
+        action("undo", "Undo", "Cmd+Z", Command::Undo),
+        action("redo", "Redo", "Cmd+Shift+Z", Command::Redo),
+        action("cancel", "Cancel", "Escape", Command::Cancel),
+        action("forcequit", "Force Quit", "Cmd+Shift+C", Command::Quit),
+    ];
+    rows.extend(TOOLS.map(|tool| {
+        let command = Some(Command::Tool(tool.tool));
+        row(
+            "tools",
+            tool.config_id,
+            tool.name,
+            tool.default_key,
+            command,
+        )
+    }));
+    let sizes = [
+        ("small", "Small", "1"),
+        ("medium", "Medium", "2"),
+        ("large", "Large", "3"),
+    ];
+    rows.extend(
+        SIZES
+            .iter()
+            .zip(sizes)
+            .map(|((_, width), (id, name, key))| {
+                row("sizes", id, name, key, Some(Command::Width(*width)))
+            }),
+    );
+    rows
+}
+
+impl Row {
+    pub fn chord(&self, config: &AppConfig) -> Option<Chord> {
+        let stored = config.extra.get("hotkeys");
+        let stored = stored.and_then(|keys| keys[self.section][self.id].as_str());
+        stored
+            .and_then(parse)
+            .filter(|chord| self.refuse(chord).is_none())
+            .or_else(|| parse(self.default))
+    }
+
+    pub fn refuse(&self, chord: &Chord) -> Option<&'static str> {
+        let held = chord.modifiers;
+        if self.section != "global" {
+            let escape = chord.key == "escape" && !held.modified() && self.id != "cancel";
+            return escape.then_some("Esc always cancels");
+        }
+        let with_modifier = held.control || held.alt || held.platform;
+        if !with_modifier && !is_function_key(&chord.key) {
+            Some(if MAC {
+                "Add ⌘, ⌃ or ⌥, or press Esc"
+            } else {
+                "Add Ctrl or Alt, or press Esc"
+            })
+        } else if Some(chord) == parse("Cmd+,").as_ref() {
+            Some("Other apps need that one. Try another, or Esc")
+        } else {
+            None
+        }
+    }
+
+    pub fn set(&self, chord: &Chord, config: &mut AppConfig) {
+        self.store(chord.stored(), config);
+    }
+
+    pub fn reset(&self, config: &mut AppConfig) {
+        if self.chord(config) != parse(self.default) {
+            self.store(self.default.into(), config);
+        }
+    }
+
+    fn store(&self, text: String, config: &mut AppConfig) {
+        let mut place = config.extra.entry("hotkeys".into()).or_default();
+        for key in [self.section, self.id] {
+            if !place.is_object() {
+                *place = Value::Object(Map::new());
+            }
+            place = &mut place[key];
+        }
+        *place = text.into();
+    }
+}
+
+pub fn clash(config: &AppConfig) -> Option<(String, Chord)> {
+    let mut seen: Vec<(Chord, Vec<&str>)> = Vec::new();
+    for row in rows() {
+        let Some(chord) = row.chord(config) else {
+            continue;
+        };
+        match seen.iter_mut().find(|(other, _)| other.same(&chord)) {
+            Some((_, names)) => names.push(row.name),
+            None => seen.push((chord, vec![row.name])),
+        }
+    }
+    let (chord, names) = seen.into_iter().find(|(_, names)| names.len() > 1)?;
+    let times = match names.len() {
+        2 => "twice".to_string(),
+        count => format!("{count} times"),
+    };
+    let text = format!(
+        "{} is used {times}: {}.",
+        chord.label(),
+        names.join(" and ")
+    );
+    Some((text, chord))
 }
 
 pub struct Shortcuts(Vec<(Command, Chord)>);
 
 impl Shortcuts {
     pub fn new(config: &AppConfig) -> Self {
-        let mut all = Vec::new();
-        let mut add = |command, section: &str, id: &str, default: &str| {
-            let stored = config.extra.get("hotkeys").map(|keys| &keys[section][id]);
-            let stored = stored.and_then(|chord| chord.as_str());
-            all.extend(
-                stored
-                    .and_then(parse)
-                    .or_else(|| parse(default))
-                    .map(|chord| (command, chord)),
-            );
-        };
-        add(Command::Quit, "actions", "forcequit", "Cmd+Shift+C");
-        add(Command::Redo, "actions", "redo", "Cmd+Shift+Z");
-        add(Command::Undo, "actions", "undo", "Cmd+Z");
-        add(Command::Save, "actions", "save", "Cmd+S");
-        add(Command::Copy, "actions", "copy", "Cmd+C");
-        add(Command::Cancel, "actions", "cancel", "Escape");
-        for ((_, width), (id, key)) in
-            SIZES
-                .iter()
-                .zip([("small", "1"), ("medium", "2"), ("large", "3")])
-        {
-            add(Command::Width(*width), "sizes", id, key);
-        }
-        for tool in TOOLS {
-            add(
-                Command::Tool(tool.tool),
-                "tools",
-                tool.config_id,
-                tool.default_key,
-            );
-        }
-        Self(all)
+        let rows = rows().into_iter();
+        Self(
+            rows.filter_map(|row| Some((row.command?, row.chord(config)?)))
+                .collect(),
+        )
     }
 
     pub fn find(&self, pressed: &Keystroke) -> Option<Command> {
-        let same = |(_, chord): &&(Command, Chord)| chord.matches(pressed);
+        let pressed = Chord::from(pressed);
+        let same = |(_, chord): &&(Command, Chord)| chord.same(&pressed);
         self.0.iter().find(same).map(|(command, _)| *command)
     }
 
@@ -102,34 +209,75 @@ fn parse(text: &str) -> Option<Chord> {
             "escape" | "enter" | "space" | "tab" | "backspace" | "delete" | "left" | "right"
             | "up" | "down" | "home" | "end" | "pageup" | "pagedown" => key = Some(token.into()),
             _ if token.chars().count() == 1 => key = Some(token.into()),
-            _ if token.strip_prefix('f').is_some_and(is_number) => key = Some(token.into()),
+            _ if is_function_key(token) => key = Some(token.into()),
             _ => return None,
         }
     }
     key.map(|key| Chord { key, modifiers })
 }
 
-fn is_number(text: &str) -> bool {
-    text.parse::<u8>().is_ok()
+fn is_function_key(key: &str) -> bool {
+    key.strip_prefix('f')
+        .is_some_and(|number| number.parse::<u8>().is_ok())
+}
+
+impl From<&Keystroke> for Chord {
+    fn from(pressed: &Keystroke) -> Self {
+        Self {
+            key: pressed.key.clone(),
+            modifiers: Modifiers {
+                function: false,
+                ..pressed.modifiers
+            },
+        }
+        .unshifted()
+    }
 }
 
 impl Chord {
-    fn matches(&self, pressed: &Keystroke) -> bool {
-        let modifiers = Modifiers {
-            function: false,
-            ..pressed.modifiers
-        };
-        if pressed.key == self.key && modifiers == self.modifiers {
-            return true;
-        }
-        let with_shift = Modifiers {
-            shift: true,
-            ..modifiers
-        };
-        self.modifiers == with_shift && unshifted(&pressed.key) == Some(&self.key)
+    pub fn same(&self, other: &Self) -> bool {
+        self.clone().unshifted() == other.clone().unshifted()
     }
 
-    fn label(&self) -> String {
+    pub fn is_usable(&self) -> bool {
+        parse(&self.stored()).as_ref() == Some(self)
+    }
+
+    fn unshifted(mut self) -> Self {
+        if let Some(key) = unshifted(&self.key) {
+            self.key = key.into();
+            self.modifiers.shift = true;
+        }
+        self
+    }
+
+    fn stored(&self) -> String {
+        let held = self.modifiers;
+        let (cmd, ctrl) = if MAC {
+            (held.platform, held.control)
+        } else {
+            (held.control, held.platform)
+        };
+        let mut text = String::new();
+        for (is_held, name) in [
+            (cmd, "Cmd+"),
+            (ctrl, "Ctrl+"),
+            (held.alt, "Alt+"),
+            (held.shift, "Shift+"),
+        ] {
+            if is_held {
+                text.push_str(name);
+            }
+        }
+        text + &match self.key.as_str() {
+            "+" => "Plus".into(),
+            "pageup" => "PageUp".into(),
+            "pagedown" => "PageDown".into(),
+            key => capitalized(key),
+        }
+    }
+
+    pub fn label(&self) -> String {
         let held = self.modifiers;
         let mut label = String::new();
         for (is_held, mac, other) in [
@@ -148,16 +296,16 @@ impl Chord {
             "right" => "→",
             "up" => "↑",
             "down" => "↓",
-            key if key.chars().count() == 1 || key.starts_with('f') => {
-                return label + &key.to_uppercase();
-            }
-            key => {
-                let (first, rest) = key.split_at(1);
-                return label + &first.to_uppercase() + rest;
-            }
+            key => return label + &capitalized(key),
         };
         label + name
     }
+}
+
+fn capitalized(key: &str) -> String {
+    let mut letters = key.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }
 
 fn unshifted(symbol: &str) -> Option<&'static str> {
@@ -246,5 +394,74 @@ mod tests {
         };
         assert_eq!(keys.label(Command::Redo), redo);
         assert_eq!(keys.label(Command::Copy), copy);
+    }
+
+    fn pressed(keys: &str) -> Chord {
+        Chord::from(&Keystroke::parse(keys.to_string().leak()).unwrap())
+    }
+
+    #[test]
+    fn pressed_keys_are_stored_the_way_the_old_app_did() {
+        for (keys, stored) in [
+            ("a", "A"),
+            (&format!("{CMD}-shift-s"), "Cmd+Shift+S"),
+            ("alt-f5", "Alt+F5"),
+            ("shift-1", "Shift+1"),
+            ("!", "Shift+1"),
+            ("pageup", "PageUp"),
+            ("escape", "Escape"),
+            (&format!("{CMD}-space"), "Cmd+Space"),
+        ] {
+            let chord = pressed(keys);
+            assert!(chord.is_usable(), "{keys}");
+            assert_eq!(chord.stored(), stored);
+        }
+        assert!(!pressed("volumeup").is_usable());
+    }
+
+    #[test]
+    fn the_ids_are_the_old_ones() {
+        let ids: Vec<_> = rows().iter().map(|row| row.id).collect();
+        assert_eq!(
+            ids.join(" "),
+            "screenshot fullscreen record history preferences \
+             save copy undo redo cancel forcequit \
+             arrow rect circle line dottedline freehand text highlight blur steps colorpicker \
+             measure small medium large"
+        );
+    }
+
+    #[test]
+    fn a_global_key_needs_a_modifier_and_nothing_is_used_twice() {
+        let all = rows();
+        let screenshot = &all[0];
+        for refused in ["s", "shift-s", &format!("{CMD}-,")] {
+            assert!(screenshot.refuse(&pressed(refused)).is_some(), "{refused}");
+        }
+        for fine in ["f5", "alt-s", &format!("{CMD}-s")] {
+            assert!(screenshot.refuse(&pressed(fine)).is_none(), "{fine}");
+        }
+        assert!(clash(&AppConfig::default()).is_none());
+        let twice = config(r#"{"global":{"history":"shift+cmd+r","record":"Cmd+Shift+R"}}"#);
+        let (text, _) = clash(&twice).unwrap();
+        assert!(
+            text.ends_with("is used twice: Record and History."),
+            "{text}"
+        );
+        let across = config(r#"{"global":{"record":"Cmd+C"}}"#);
+        let (text, _) = clash(&across).unwrap();
+        assert!(text.ends_with("Record and Copy."), "{text}");
+        let old_default = config(r#"{"global":{"preferences":"Cmd+,"}}"#);
+        assert!(all[4].chord(&old_default).is_none());
+    }
+
+    #[test]
+    fn reset_only_writes_what_differs() {
+        let mut config = config(r#"{"tools":{"arrow":"Q"},"later":{"x":"Y"}}"#);
+        for row in rows() {
+            row.reset(&mut config);
+        }
+        let expected = serde_json::json!({"tools":{"arrow":"A"},"later":{"x":"Y"}});
+        assert_eq!(config.extra["hotkeys"], expected);
     }
 }

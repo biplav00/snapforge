@@ -735,7 +735,7 @@ fn paint(
     let image = |bounds, image: &Arc<RenderImage>, window: &mut Window| {
         let square = Corners::default();
         if let Err(error) = window.paint_image(bounds, bounds, square, image.clone(), 0, false) {
-            eprintln!("Could not show an image: {error:#}");
+            tracing::error!("Could not show an image: {error:#}");
         }
     };
     image(full, &screen.image, window);

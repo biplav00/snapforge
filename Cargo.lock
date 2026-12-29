@@ -6496,6 +6496,7 @@ dependencies = [
  "snapforge-draw",
  "snapforge-storage",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

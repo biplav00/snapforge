@@ -1,13 +1,13 @@
 mod bar;
 mod drawing;
-mod finish;
+pub mod finish;
 mod geometry;
-mod message;
-mod picture;
+pub mod message;
+pub mod picture;
 mod screen;
 mod selftest;
 mod session;
-mod shortcuts;
+pub mod shortcuts;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -53,7 +53,7 @@ pub fn open(triggered: Instant, cx: &mut App) {
     }
     let opening = cx.spawn(async move |cx| {
         if let Err(error) = capture_and_show(triggered, cx).await {
-            eprintln!("Could not open the overlay: {error:#}");
+            tracing::error!("Could not open the overlay: {error:#}");
             cx.update(close);
         }
     });
@@ -86,7 +86,7 @@ async fn capture_and_show(triggered: Instant, cx: &mut AsyncApp) -> anyhow::Resu
                 capture::capture_fullscreen(index)
                     .map(picture::to_gpui)
                     .map_err(|error| {
-                        eprintln!("Could not capture display {index}: {error}");
+                        tracing::error!("Could not capture display {index}: {error}");
                         Problem::Failed
                     })
             })
@@ -94,7 +94,7 @@ async fn capture_and_show(triggered: Instant, cx: &mut AsyncApp) -> anyhow::Resu
         .collect();
     let config = cx.background_spawn(async {
         AppConfig::load().unwrap_or_else(|error| {
-            eprintln!("Could not read the settings: {error}");
+            tracing::error!("Could not read the settings: {error}");
             AppConfig::default()
         })
     });

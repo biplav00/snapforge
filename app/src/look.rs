@@ -20,7 +20,7 @@ pub fn load_font(cx: &App) {
         Cow::Borrowed(include_bytes!("../assets/fonts/Geist-Medium.ttf").as_slice()),
     ];
     if let Err(error) = cx.text_system().add_fonts(fonts) {
-        eprintln!("Could not load the Geist font: {error:#}");
+        tracing::error!("Could not load the Geist font: {error:#}");
     }
 }
 
@@ -40,6 +40,11 @@ pub struct Look {
     pub solid: Hsla,
     pub on_solid: Hsla,
     pub focus: Hsla,
+    pub under: Hsla,
+    pub border: Hsla,
+    pub good: Hsla,
+    pub warn: Hsla,
+    pub bad: Hsla,
 }
 
 impl Look {
@@ -68,6 +73,11 @@ impl Look {
             solid: color(0x1717_17ff),
             on_solid: color(0xffff_ffff),
             focus: color(0x0070_f7ff),
+            under: color(0xfafa_faff),
+            border: color(0xeaea_eaff),
+            good: color(0x107d_32ff),
+            warn: color(0xa352_00ff),
+            bad: color(0xd600_20ff),
         }
     }
 
@@ -83,6 +93,11 @@ impl Look {
             solid: color(0xeded_edff),
             on_solid: color(0x0a0a_0aff),
             focus: color(0x50a8_ffff),
+            under: color(0x0000_00ff),
+            border: color(0x2e2e_2eff),
+            good: color(0x00ca_50ff),
+            warn: color(0xff99_0aff),
+            bad: color(0xff5e_63ff),
         }
     }
 

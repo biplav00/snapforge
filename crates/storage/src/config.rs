@@ -24,8 +24,11 @@ where
     T: serde::de::DeserializeOwned,
 {
     let v = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value::<T>(v.clone()).unwrap_or_else(|e| {
-        tracing::warn!("[config] ignoring invalid value {v} ({e}); using default");
+    Ok(serde_json::from_value::<T>(v).unwrap_or_else(|_| {
+        tracing::warn!(
+            "[config] ignoring a value that is not a {}; using default",
+            std::any::type_name::<T>()
+        );
         fallback()
     }))
 }
@@ -133,6 +136,20 @@ fn default_save_directory() -> PathBuf {
         .join("Snapforge")
 }
 
+pub fn expand_home(folder: &Path) -> PathBuf {
+    let text = folder.to_string_lossy();
+    match dirs::home_dir() {
+        Some(home) if text == "~" || text.starts_with("~/") => {
+            home.join(text.trim_start_matches('~').trim_start_matches('/'))
+        }
+        _ => folder.to_path_buf(),
+    }
+}
+
+pub fn is_file_name(pattern: &str) -> bool {
+    !pattern.trim().is_empty() && !pattern.contains(['/', '\\', '\0']) && !pattern.contains("..")
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         let save_directory = default_save_directory();
@@ -224,18 +241,9 @@ impl AppConfig {
     }
 
     pub fn normalize(&mut self) {
-        let dir = self.save_directory.to_string_lossy().into_owned();
-        if dir == "~" || dir.starts_with("~/") {
-            if let Some(home) = dirs::home_dir() {
-                self.save_directory =
-                    home.join(dir.trim_start_matches('~').trim_start_matches('/'));
-            }
-        }
+        self.save_directory = expand_home(&self.save_directory);
         if self.save_directory.as_os_str().is_empty() || self.save_directory.is_relative() {
-            tracing::warn!(
-                "[config] save_directory {:?} is not absolute; using default",
-                self.save_directory
-            );
+            tracing::warn!("[config] save_directory is not absolute; using default");
             self.save_directory = default_save_directory();
         }
 
@@ -246,14 +254,8 @@ impl AppConfig {
         }
         self.recording.fps = self.recording.fps.clamp(1, MAX_CONFIG_FPS);
 
-        let p = &self.filename_pattern;
-        if p.trim().is_empty()
-            || p.contains('/')
-            || p.contains('\\')
-            || p.contains("..")
-            || p.contains('\0')
-        {
-            tracing::warn!("[config] invalid filename_pattern {:?}; using default", p);
+        if !is_file_name(&self.filename_pattern) {
+            tracing::warn!("[config] invalid filename_pattern; using default");
             self.filename_pattern = DEFAULT_FILENAME_PATTERN.to_string();
         }
     }

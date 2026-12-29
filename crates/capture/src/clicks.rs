@@ -67,6 +67,21 @@ impl ClickTracker {
 pub use macos_tap::MacOSClickTapHandle;
 
 #[cfg(target_os = "macos")]
+pub fn has_permission() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightListenEventAccess() -> bool;
+    }
+    // SAFETY: no arguments; available since macOS 10.15. It never prompts.
+    unsafe { CGPreflightListenEventAccess() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn has_permission() -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
 pub fn request_permission() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
