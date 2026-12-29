@@ -12,7 +12,19 @@ Rust code has no comments, so the reasons behind the odd parts are here.
 - `inactive_frame_interval: None` stops GPUI from limiting windows without the keyboard to 30 fps.
 - `Ctrl+Alt+S` is fixed until settings are connected (step 3 of the migration plan).
 
+## Bar and text box (`app/src/overlay`)
+
+- Enter is handled in `screen.rs` and stopped there. Otherwise the gpui-kit text box also adds a line break.
+- Clicks on the bar prevent the default focus change, so open text keeps the keyboard.
+- Moving to another display does not activate it while typing, because that would take the keyboard away.
+- Button widths are fixed so the bar can be placed without measuring text.
+- Typed text looks about 5% wider than saved text, because GPUI and `crates/draw` space letters differently.
+- Cancelling during a save closes the overlay, but the save still finishes.
+
 ## Test switches
+
+Run these with a throwaway `HOME` whose settings have auto-copy off. A save during the test replaces the clipboard otherwise.
+
 
 - `snapforge --capture` opens the overlay at launch.
 - `SNAPFORGE_TEST_CLOSE_MS=<ms>` closes it by itself.
@@ -21,8 +33,9 @@ Rust code has no comments, so the reasons behind the odd parts are here.
 ## Drawing (`crates/draw`)
 
 - The overlay shows the same pixels that are saved, so the screen and the file can't differ.
+- Drawings keep screen coordinates. `composite` takes the picture's origin, so resizing the selection does not move them.
 - Redact is a solid box because blurred text can sometimes be recovered. It covers whole pixels because a half-covered edge pixel shows what is under it.
 - `blend_rounded` replaces `image::imageops::overlay`, which rounds down and can turn solid pixels slightly see-through.
-- `straight_alpha` skips empty and solid pixels. That cut a full-screen arrow from 27 ms to 8 ms.
+- `straight_alpha` skips empty and solid pixels. That cut a full-screen arrow from 27 ms to 8 ms. It also reuses the last result, which helps large flat fills.
 - `macos_letter_spacing_em` matches Qt's text width at 12 and 16 points. It is skipped from U+0590 up, because extra space pulls joined letters apart.
 - Limits: points are kept within 16384 pixels, and a layer over 8192 x 8192 pixels is cut to that area.
