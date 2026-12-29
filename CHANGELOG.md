@@ -3,6 +3,38 @@
 All notable changes to Snapforge are documented here. This file is updated
 by release-please in the release pull request.
 
+## [2.0.0](https://github.com/biplav00/snapforge/compare/v1.4.3...v2.0.0) (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* remove the qt app and reorganize the workspace for gpui
+
+### Features
+
+* add screen recording with a control bar and an area line ([727387b](https://github.com/biplav00/snapforge/commit/727387b3fb6e17bae32930e0cbfe775674de8d8c))
+* add the gpui capture overlay and drawing engine ([fdcad2d](https://github.com/biplav00/snapforge/commit/fdcad2d4c748666d35f1687937d0cbf2d6b131cc))
+* add the history and preferences windows and the app log ([8115501](https://github.com/biplav00/snapforge/commit/811550197e62666900b25f0e10bb44be6160a8f8))
+* add the menu bar icon, global shortcuts and notifications ([f1bf789](https://github.com/biplav00/snapforge/commit/f1bf789ea62e2316a35660eaeb0b274411dd9456))
+* **annotation:** replace blur with a solid redact box ([7f23af2](https://github.com/biplav00/snapforge/commit/7f23af24ffd99bb8e78aef1adc39fd5741102cbd))
+* choose the last area again when that setting is on ([af19ee0](https://github.com/biplav00/snapforge/commit/af19ee04fd3b0b456e6dcee0e646dadfacb29b20))
+* fix audit findings and make blur, hotkeys and clipboard safer ([7608264](https://github.com/biplav00/snapforge/commit/7608264dd4bea0ff87d3901a7be3b79faeb02c29))
+* **overlay:** add the toolbar, drawing tools, save and copy ([5eb3cff](https://github.com/biplav00/snapforge/commit/5eb3cffebf2a8bcf5e850f326e2da54dce0baddf))
+* **record:** record on windows and keep areas sharp on macos ([bab3e6e](https://github.com/biplav00/snapforge/commit/bab3e6e2ac83a755c34e80526576dcc7c2726c84))
+* **windows:** give the program its icon ([f1d0f79](https://github.com/biplav00/snapforge/commit/f1d0f7900cb452fadb601915425321be523338fd))
+
+
+### Bug Fixes
+
+* **hotkeys:** stop taking Cmd+, from other apps ([44fd438](https://github.com/biplav00/snapforge/commit/44fd438fc14614deead076571fb0a2f170bd2cd1))
+* **record:** let esc cancel a recording that is slow to start ([db960a8](https://github.com/biplav00/snapforge/commit/db960a8962804f2c329d0afc727d3c3061fe2745))
+* resolve audit findings and drop webp and extra log buttons ([ce72a6b](https://github.com/biplav00/snapforge/commit/ce72a6b6b8b2c206311c619c17533459c09baa07))
+
+
+### Code Refactoring
+
+* remove the qt app and reorganize the workspace for gpui ([aa7cb96](https://github.com/biplav00/snapforge/commit/aa7cb96f9d1e04a2ca86f2dd6fda6584bdd0ec41))
+
 ## [1.4.3] - 2026-11-10
 
 ### Maintenance
@@ -515,4 +547,3 @@ by release-please in the release pull request.
 - **deps:** bump actions/checkout from 4 to 6 ([ab23497](https://github.com/biplav00/snapforge/commit/ab23497a089aaca68790f0d18a4b122d9f480ece))
 - **deps:** bump actions/setup-node from 4 to 6 ([349e030](https://github.com/biplav00/snapforge/commit/349e0303c69505997bf01480e6bd2077b4eff6fe))
 - update .gitignore — ignore Cargo.lock, dist, node_modules, gen ([b6775e7](https://github.com/biplav00/snapforge/commit/b6775e723d819c42f4a9ab8e77ca66f47cf1eae0))
-

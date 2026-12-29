@@ -6500,7 +6500,7 @@ dependencies = [
 
 [[package]]
 name = "snapforge"
-version = "1.4.3"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -6531,7 +6531,7 @@ dependencies = [
 
 [[package]]
 name = "snapforge-capture"
-version = "1.4.3"
+version = "2.0.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -6553,7 +6553,7 @@ dependencies = [
 
 [[package]]
 name = "snapforge-core"
-version = "1.4.3"
+version = "2.0.0"
 dependencies = [
  "image",
  "serde",
@@ -6569,7 +6569,7 @@ dependencies = [
 
 [[package]]
 name = "snapforge-domain"
-version = "1.4.3"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -6577,7 +6577,7 @@ dependencies = [
 
 [[package]]
 name = "snapforge-draw"
-version = "1.4.3"
+version = "2.0.0"
 dependencies = [
  "cosmic-text",
  "image",
@@ -6586,7 +6586,7 @@ dependencies = [
 
 [[package]]
 name = "snapforge-encode"
-version = "1.4.3"
+version = "2.0.0"
 dependencies = [
  "image",
  "libc",
@@ -6601,7 +6601,7 @@ dependencies = [
 
 [[package]]
 name = "snapforge-storage"
-version = "1.4.3"
+version = "2.0.0"
 dependencies = [
  "arboard",
  "dirs 7.0.0",
