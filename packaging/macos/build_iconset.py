@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the Snapforge "aperture" iconset at all macOS sizes.
 
-The dock/app icon mirrors the menu-bar tray glyph (TrayIcon::makeIdleIcon):
+The dock/app icon mirrors the menu-bar tray glyph (makeIdleIcon in the old Qt app):
 an aperture-style six-blade hex ring inside a rounded viewfinder frame, with a
 small shutter notch in the top-right corner — drawn white on the same dark
 rounded-square background the brand already uses. Keeping both marks identical
@@ -11,7 +11,7 @@ The glyph geometry is a 1:1 port of makeIdleIcon's 18-unit layout, scaled into
 a centred box on the 1024 reference canvas so the tray frame becomes the app
 icon's inner viewfinder outline.
 
-Outputs qt/resources/AppIcon.iconset/icon_*.png at every size iconutil wants
+Outputs assets/icons/AppIcon.iconset/icon_*.png at every size iconutil wants
 (16, 32, 128, 256, 512 plus @2x). Run with --preview <path> to emit a single
 512px PNG for design review instead.
 """
@@ -23,7 +23,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 REPO = Path(__file__).resolve().parents[2]
-OUT_DIR = REPO / "qt" / "resources" / "AppIcon.iconset"
+OUT_DIR = REPO / "assets" / "icons" / "AppIcon.iconset"
 
 SIZES = [
     (16,   "icon_16x16.png"),

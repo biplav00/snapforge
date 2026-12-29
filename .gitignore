@@ -1,6 +1,9 @@
 # Rust
 /target
 
+# Packaging output
+/dist
+
 # macOS
 .DS_Store
 *.swp
@@ -22,7 +25,7 @@
 coverage/
 lcov-rust.info
 
-# Build artifacts
+# Build output of the old Qt app, still on disk in existing checkouts
 qt/build/
 qt/build-*/
 .claude/settings.local.json

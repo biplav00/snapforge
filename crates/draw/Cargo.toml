@@ -1,0 +1,14 @@
+[package]
+name = "snapforge-draw"
+version.workspace = true
+edition = "2024"
+publish.workspace = true
+
+[dependencies]
+# Same version GPUI uses, so the app carries one copy.
+cosmic-text = "0.19"
+image = { version = "0.25", default-features = false }
+tiny-skia = "0.12"
+
+[lints]
+workspace = true

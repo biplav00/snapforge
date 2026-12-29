@@ -1,0 +1,29 @@
+name: Test
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # The release PR only changes the version files and changelog.
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # GPUI needs the newest stable Rust.
+      - run: rustup update stable && rustup default stable
+
+      - name: Check
+        shell: bash
+        run: packaging/ci/check.sh
+
+      - name: Dependency licences and security
+        if: runner.os == 'macOS'
+        run: cargo install cargo-deny --locked --version 0.20.2 && cargo deny check

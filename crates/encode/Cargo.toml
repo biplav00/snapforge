@@ -1,0 +1,24 @@
+[package]
+name = "snapforge-encode"
+version.workspace = true
+edition = "2021"
+publish.workspace = true
+
+[dependencies]
+snapforge-domain = { path = "../domain" }
+snapforge-capture = { path = "../capture" }
+snapforge-storage = { path = "../storage" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "rayon"] }
+rayon = { workspace = true }
+thiserror = "2"
+tracing = { workspace = true }
+
+# F_SETNOSIGPIPE on ffmpeg's stdin pipe (see record/ffmpeg.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"

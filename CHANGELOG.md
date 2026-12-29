@@ -1,8 +1,7 @@
 # Changelog
 
 All notable changes to Snapforge are documented here. This file is updated
-by `packaging/ci/update-changelog.sh` during releases; generated sections
-should not be edited by hand.
+by release-please in the release pull request.
 
 ## [1.4.3] - 2026-11-10
 

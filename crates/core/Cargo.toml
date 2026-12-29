@@ -1,0 +1,23 @@
+[package]
+name = "snapforge-core"
+version.workspace = true
+edition = "2021"
+publish.workspace = true
+
+[dependencies]
+snapforge-domain = { path = "../domain" }
+snapforge-capture = { path = "../capture" }
+snapforge-encode = { path = "../encode" }
+snapforge-storage = { path = "../storage" }
+image = { version = "0.25", default-features = false }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tracing = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
