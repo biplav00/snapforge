@@ -7,6 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CI_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 NEXT_VERSION="$CI_DIR/next-version.sh"
 UPDATE_CHANGELOG="$CI_DIR/update-changelog.sh"
+BUMP_VERSION="$CI_DIR/bump-version.sh"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/snapforge-ci-tests.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
@@ -126,5 +127,39 @@ grep -qF "## [3.1.0] - 2026-11-10" "$TMP/CHANGELOG.md" || fail "lost 3.1.0 secti
 new_line="$(grep -nF "## [3.1.1]" "$TMP/CHANGELOG.md" | cut -d: -f1)"
 old_line="$(grep -nF "## [3.1.0]" "$TMP/CHANGELOG.md" | cut -d: -f1)"
 [ "$new_line" -lt "$old_line" ] || fail "newest section must come first"
+
+# --- bump-version.sh -------------------------------------------------------
+# A dependency-free workspace, so cargo needs no network.
+ws="$TMP/ws"
+mkdir -p "$ws/one/src"
+: >"$ws/one/src/lib.rs"
+cat >"$ws/Cargo.toml" <<'TOML'
+[workspace]
+members = ["one"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+
+[workspace.metadata.other]
+version = "keep"
+TOML
+cat >"$ws/one/Cargo.toml" <<'TOML'
+[package]
+name = "one"
+version.workspace = true
+edition = "2021"
+TOML
+cargo generate-lockfile --quiet --offline --manifest-path "$ws/Cargo.toml"
+
+SNAPFORGE_ROOT="$ws" "$BUMP_VERSION" "2.3.4"
+grep -qx 'version = "2.3.4"' "$ws/Cargo.toml" || fail "Cargo.toml not bumped"
+grep -qx 'version = "keep"' "$ws/Cargo.toml" || fail "bumped a version outside [workspace.package]"
+grep -qx 'version = "2.3.4"' "$ws/Cargo.lock" || fail "Cargo.lock not bumped"
+
+printf '[workspace]\nmembers = ["one"]\n' >"$ws/Cargo.toml"
+if SNAPFORGE_ROOT="$ws" "$BUMP_VERSION" "2.3.5" 2>/dev/null; then
+    fail "bump must fail without a [workspace.package] version"
+fi
 
 echo "release tooling tests: OK"

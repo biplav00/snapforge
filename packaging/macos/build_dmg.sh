@@ -1,4 +1,7 @@
 #!/bin/bash
+# NOTE: still expects the old Qt bundle (qt/build.sh). It does not work on this
+# branch and is replaced in step 6 of docs/brainstorm/01-gpui-migration.md.
+#
 # Build a distributable .dmg for Snapforge.
 #
 # Usage:
