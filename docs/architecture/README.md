@@ -4,35 +4,16 @@ Mental model for Snapforge. Audience: future-me + AI coding agents.
 
 ## TL;DR
 
-Snapforge = **Rust core** (split across 6 leaf/use-case crates) + **Qt/C++ frontend** (windows, tray, overlays) bridged by a **C ABI FFI** that exposes use cases — not primitives.
+Snapforge = **Rust crates** plus a **GPUI app** (`app/`) that calls them directly. The app is being built; see the [migration plan](../brainstorm/01-gpui-migration.md).
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│  Qt/C++ frontend  (qt/src)                               │
-│   app · ui/{windows,overlay,annotation,tray}             │
-│   controllers (RecordingController)                      │
-│   capture (RecordingManager) · infra · platform/macos    │
-└──────────────────────────────────────────────────────────┘
-                          │  C ABI (snapforge_*)
-                          ▼
-┌──────────────────────────────────────────────────────────┐
-│  snapforge-ffi  (thin C wrapper, type translation)       │
-└──────────────────────────────────────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────────────┐
-│  snapforge-app  (use-case layer)                         │
-│   screenshot · recording · AppError                      │
-└──────────────────────────────────────────────────────────┘
-                          │
-                          ▼
-┌──────────────────────────────────────────────────────────┐
-│  Leaf crates                                             │
-│   snapforge-domain   (Rect, CaptureFormat, LastRegion)   │
-│   snapforge-capture  (SCK + xcap fallback + clicks)      │
-│   snapforge-encode   (image format + ffmpeg record)      │
-│   snapforge-storage  (config, history, clipboard)        │
-└──────────────────────────────────────────────────────────┘
+app/            snapforge         GPUI interface
+crates/core     snapforge-core    use cases: screenshot, recording, AppError
+crates/draw     snapforge-draw    annotation drawing
+crates/domain   snapforge-domain  Rect, CaptureFormat, LastRegion
+crates/capture  snapforge-capture SCK + xcap fallback + clicks
+crates/encode   snapforge-encode  image formats + ffmpeg recording
+crates/storage  snapforge-storage config, history, clipboard
 ```
 
 ## Docs
@@ -40,17 +21,13 @@ Snapforge = **Rust core** (split across 6 leaf/use-case crates) + **Qt/C++ front
 | File | Purpose |
 |------|---------|
 | [overview.md](overview.md) | Layers, threading, data-flow diagram |
-| [modules.md](modules.md) | Every crate + Qt source group: purpose, key files, invariants |
-| [ffi-boundary.md](ffi-boundary.md) | Every exported FFI function, ownership rules, error contract |
-| [platform-macos.md](platform-macos.md) | ScreenCaptureKit, CGEventTap, TCC perms, code signing, plist keys |
-| [recording-pipeline.md](recording-pipeline.md) | Recording end-to-end: config → capture → ffmpeg → file → tray |
-| [future-direction.md](future-direction.md) | Phase status, remaining debt, next milestone (second client) |
+| [modules.md](modules.md) | Every crate: purpose and key items |
+| [overlay-and-drawing.md](overlay-and-drawing.md) | Reasons behind the overlay window and drawing code |
+| [platform-macos.md](platform-macos.md) | ScreenCaptureKit, CGEventTap, TCC perms, plist keys |
+| [recording-pipeline.md](recording-pipeline.md) | Recording end-to-end: config → capture → ffmpeg → file |
+| [future-direction.md](future-direction.md) | Boundary rules and what not to do |
 
 ## Invariants worth knowing before changing anything
 
-1. **FFI returns owned pointers; Qt must free them via the matching `snapforge_free_*`.** Allocator mismatch = heap corruption. See `ffi-boundary.md`.
-2. **Recording + click handle pointers are tracked in `HANDLE_REGISTRY`.** Any pointer not in the registry is rejected — defends against use-after-free + arbitrary caller pointers.
-3. **macOS `.mm` files only live under `qt/src/platform/macos/` (and `qt/src/ui/overlay/ClickIndicatorOverlayMac.mm`).** No Objective-C in `.cpp`. AppKit headers don't compile under plain C++.
-4. **TCC grants are pinned by code-signing identifier (`com.snapforge.app`)**. Don't change the identifier; users lose Screen Recording permission.
-5. **ffmpeg is bundled in `Contents/MacOS/ffmpeg`**, dylibs in `Contents/Frameworks/`. `packaging/macos/bundle-ffmpeg.sh` rewrites dylib paths to `@executable_path/../Frameworks/`.
-6. **FFI is use-case shaped.** Frontends call `snapforge_save_prerendered`, `snapforge_record_*` — not low-level save/copy/history primitives (those were removed in Phase 2D). The raw capture primitive (`snapforge_capture_fullscreen`) remains because Qt needs the bitmap before annotating.
+1. **TCC grants are pinned by code-signing identifier (`com.snapforge.app`)**. Don't change the identifier; users lose Screen Recording permission.
+2. **The app calls use cases in `snapforge-core`** for screenshots and recording, not the encoder or history primitives directly.
