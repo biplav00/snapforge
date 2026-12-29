@@ -1,10 +1,9 @@
-//! Draws annotations on the CPU. The overlay shows the same pixels that are
-//! saved, so what the user sees and what lands in the file cannot differ.
-//!
-//! Coordinates are logical points relative to the captured region's top-left.
-//! `scale` is image pixels per point (2.0 on Retina).
+mod shapes;
+mod text;
 
 use image::RgbaImage;
+
+pub use text::text_size;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
@@ -14,32 +13,106 @@ pub struct Point {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
-    Arrow { from: Point, to: Point },
+    Arrow {
+        from: Point,
+        to: Point,
+    },
+    Line {
+        from: Point,
+        to: Point,
+    },
+    DottedLine {
+        from: Point,
+        to: Point,
+    },
+    Rectangle {
+        from: Point,
+        to: Point,
+    },
+    Ellipse {
+        from: Point,
+        to: Point,
+    },
+    Highlight {
+        from: Point,
+        to: Point,
+    },
+    Redact {
+        from: Point,
+        to: Point,
+    },
+    Freehand {
+        points: Vec<Point>,
+    },
+    Text {
+        at: Point,
+        text: String,
+        size: f32,
+    },
+    Step {
+        at: Point,
+        number: u32,
+        label: String,
+    },
+    Measure {
+        from: Point,
+        to: Point,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Annotation {
     pub shape: Shape,
-    /// Straight (not premultiplied) RGBA.
     pub color: [u8; 4],
-    /// Stroke width in points: 1, 2 or 4 in the UI.
     pub width: f32,
 }
 
-/// One drawn annotation, cropped to the pixels it touches.
 #[derive(Debug, Clone)]
 pub struct Layer {
-    /// Top-left in image pixels; can be negative when a shape leaves the region.
     pub x: i32,
     pub y: i32,
-    /// Straight-alpha RGBA.
     pub image: RgbaImage,
 }
 
-/// Draw one annotation. `None` when there is nothing visible to draw.
-pub fn render(_annotation: &Annotation, _scale: f32) -> Option<Layer> {
-    None
+pub fn render(annotation: &Annotation, scale: f32) -> Option<Layer> {
+    shapes::render(annotation, scale)
 }
 
-/// Draw `annotations` in order onto `base`, a capture at `scale` pixels per point.
-pub fn composite(_base: &mut RgbaImage, _annotations: &[Annotation], _scale: f32) {}
+pub fn composite(base: &mut RgbaImage, annotations: &[Annotation], scale: f32) {
+    for layer in annotations.iter().filter_map(|a| render(a, scale)) {
+        blend_rounded(base, &layer);
+    }
+}
+
+fn blend_rounded(base: &mut RgbaImage, layer: &Layer) {
+    let (base_w, base_h) = (i64::from(base.width()), i64::from(base.height()));
+    let (x, y) = (i64::from(layer.x), i64::from(layer.y));
+    let (w, h) = (
+        i64::from(layer.image.width()),
+        i64::from(layer.image.height()),
+    );
+    let (left, right) = (x.max(0), (x + w).min(base_w));
+    if left >= right {
+        return;
+    }
+    for row in y.max(0)..(y + h).min(base_h) {
+        let src = (((row - y) * w + left - x) * 4) as usize;
+        let dst = ((row * base_w + left) * 4) as usize;
+        let len = ((right - left) * 4) as usize;
+        let (src, _) = layer.image.as_raw()[src..src + len].as_chunks::<4>();
+        let (dst, _) = base.as_mut()[dst..dst + len].as_chunks_mut::<4>();
+        for (d, s) in dst.iter_mut().zip(src).filter(|(_, s)| s[3] > 0) {
+            let over = u32::from(s[3]) * 255;
+            let under = u32::from(d[3]) * (255 - u32::from(s[3]));
+            let alpha = over + under;
+            for c in 0..3 {
+                let sum = u32::from(s[c]) * over + u32::from(d[c]) * under;
+                d[c] = ((sum + alpha / 2) / alpha) as u8;
+            }
+            d[3] = ((alpha + 127) / 255) as u8;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

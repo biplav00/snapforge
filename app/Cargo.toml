@@ -5,15 +5,28 @@ edition = "2024"
 publish.workspace = true
 
 [dependencies]
-snapforge-core = { path = "../crates/core" }
 snapforge-capture = { path = "../crates/capture" }
 snapforge-draw = { path = "../crates/draw" }
 snapforge-storage = { path = "../crates/storage" }
+anyhow = "1"
+async-channel = "2"
 global-hotkey = "0.11"
 gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["font-kit"] }
+# runtime_shaders: builds without the Metal compiler, which full Xcode has but
+# the command line tools do not. It compiles the shaders again for every window.
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
 image = { version = "0.25", default-features = false }
-tracing = { workspace = true }
+rayon = { workspace = true }
+
+[dev-dependencies]
+gpui = { version = "0.3", features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSGraphics", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGColorSpace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAMetalLayer", "objc2-core-graphics"] }
+raw-window-handle = "0.6"
 
 [lints]
 workspace = true
