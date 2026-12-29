@@ -14,21 +14,29 @@ mod timing;
 mod tools;
 
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Global, PlatformDisplay, Task,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
 };
 use snapforge_capture::capture;
-use snapforge_storage::config::AppConfig;
 
 use crate::platform;
+use crate::windows::load_settings;
 use message::{MessageView, Problem};
 use screen::ScreenView;
 use session::{Screen, Session};
 use timing::ms;
 use tools::Pen;
+
+const FADE: Duration = Duration::from_millis(200);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    Choose,
+    Display,
+}
 
 struct Overlay {
     opening: Task<()>,
@@ -46,13 +54,25 @@ pub fn init(cx: &mut App) {
     cx.observe_displays(|_, cx| close(cx)).detach();
 }
 
-pub fn open(triggered: Instant, cx: &mut App) {
+pub fn is_open(cx: &App) -> bool {
     let overlay = cx.global::<Overlay>();
-    if !overlay.opening.is_ready() || !overlay.windows.is_empty() {
+    !overlay.opening.is_ready() || !overlay.windows.is_empty()
+}
+
+pub fn open_after_fade(area: Area, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(FADE).await;
+        cx.update(|cx| open(Instant::now(), area, cx));
+    })
+    .detach();
+}
+
+pub fn open(triggered: Instant, area: Area, cx: &mut App) {
+    if is_open(cx) {
         return;
     }
     let opening = cx.spawn(async move |cx| {
-        if let Err(error) = capture_and_show(triggered, cx).await {
+        if let Err(error) = capture_and_show(triggered, area, cx).await {
             tracing::error!("Could not open the overlay: {error:#}");
             cx.update(close);
         }
@@ -71,7 +91,7 @@ pub fn close(cx: &mut App) {
     });
 }
 
-async fn capture_and_show(triggered: Instant, cx: &mut AsyncApp) -> anyhow::Result<()> {
+async fn capture_and_show(triggered: Instant, area: Area, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let displays: Vec<_> = cx.update(|cx| {
         let displays = cx.displays().into_iter();
         displays.filter(|d| !platform::is_mirror(d.id())).collect()
@@ -92,12 +112,7 @@ async fn capture_and_show(triggered: Instant, cx: &mut AsyncApp) -> anyhow::Resu
             })
         })
         .collect();
-    let config = cx.background_spawn(async {
-        AppConfig::load().unwrap_or_else(|error| {
-            tracing::error!("Could not read the settings: {error}");
-            AppConfig::default()
-        })
-    });
+    let config = cx.background_spawn(async { load_settings() });
     let mut contents = Vec::new();
     for capture in captures {
         contents.push(capture.await);
@@ -153,6 +168,13 @@ async fn capture_and_show(triggered: Instant, cx: &mut AsyncApp) -> anyhow::Resu
         });
         for window in &windows {
             let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+        if area == Area::Display
+            && let Some(screen) = windows
+                .last()
+                .and_then(AnyWindowHandle::downcast::<ScreenView>)
+        {
+            let _ = screen.update(cx, |screen, _, cx| screen.select_all(cx));
         }
     });
     eprintln!("[timing] windows open: {:.1} ms", ms(triggered));

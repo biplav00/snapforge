@@ -1,63 +1,43 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
+mod hotkeys;
 mod logs;
 mod look;
+mod menu_bar;
+mod notices;
 mod overlay;
 mod platform;
 mod windows;
 
 use std::time::Instant;
 
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use gpui::{ActivationPolicy, App, QuitMode};
-use windows::Kind;
+use gpui::{ActivationPolicy, QuitMode};
 
 fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx| {
+            cx.set_app_identity("com.snapforge.app", "Snapforge");
             cx.set_activation_policy(ActivationPolicy::Accessory);
             logs::start(cx);
             look::load_font(cx);
             gpui_kit::base::init(cx);
             overlay::init(cx);
             windows::init(cx);
-            if let Err(error) = listen_for_hotkey(cx) {
-                tracing::error!("The shortcut is not available: {error}");
+            hotkeys::start(cx);
+            if let Err(error) = menu_bar::start(cx) {
+                tracing::error!("The menu bar icon can’t be shown: {error:#}");
             }
-            if std::env::args().any(|arg| arg == "--capture") {
-                overlay::open(Instant::now(), cx);
-            }
-            for (name, kind) in [
-                ("--history", Kind::History),
-                ("--preferences", Kind::Preferences),
+            for (name, id) in [
+                ("--capture", "screenshot"),
+                ("--fullscreen", "fullscreen"),
+                ("--history", "history"),
+                ("--preferences", "preferences"),
             ] {
                 if std::env::args().any(|arg| arg == name) {
-                    windows::show(kind, cx);
+                    actions::run(id, Instant::now(), cx);
                 }
             }
         });
-}
-
-fn listen_for_hotkey(cx: &mut App) -> global_hotkey::Result<()> {
-    let (pressed, presses) = async_channel::unbounded();
-    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-        if event.state == HotKeyState::Pressed {
-            let _ = pressed.try_send(Instant::now());
-        }
-    }));
-    let manager = GlobalHotKeyManager::new()?;
-    manager.register(HotKey::new(
-        Some(Modifiers::CONTROL | Modifiers::ALT),
-        Code::KeyS,
-    ))?;
-    cx.spawn(async move |cx| {
-        let _manager = manager;
-        while let Ok(at) = presses.recv().await {
-            cx.update(|cx| overlay::open(at, cx));
-        }
-    })
-    .detach();
-    Ok(())
 }

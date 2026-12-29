@@ -129,6 +129,17 @@ fn select_past_the_edge_then_resize(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn capture_fullscreen_selects_the_whole_display(cx: &mut TestAppContext) {
+    let mut test = open(cx);
+    test.view.update(test.cx, |view, cx| view.select_all(cx));
+    test.cx.run_until_parked();
+    let screen = Bounds::new(at(0., 0.), size(px(800.), px(600.)));
+    assert_eq!(test.region(), Some(screen));
+    let bar = test.bar().unwrap();
+    assert_eq!(bar.intersect(&screen), bar, "the bar is off the screen");
+}
+
+#[gpui::test]
 fn draw_undo_and_click_outside(cx: &mut TestAppContext) {
     let mut test = open_selected(cx);
     test.drag(at(200., 200.), at(202., 202.));

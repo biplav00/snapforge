@@ -1,3 +1,4 @@
+use global_hotkey::hotkey::{HotKey, Modifiers as HotKeyModifiers};
 use gpui::{Keystroke, Modifiers};
 use serde_json::{Map, Value};
 use snapforge_storage::config::AppConfig;
@@ -85,6 +86,16 @@ pub fn rows() -> Vec<Row> {
     rows
 }
 
+pub fn global_rows() -> impl Iterator<Item = Row> {
+    rows().into_iter().filter(|row| row.section == "global")
+}
+
+pub fn screenshot_label(config: &AppConfig) -> String {
+    let row = global_rows().find(|row| row.id == "screenshot");
+    let chord = row.and_then(|row| row.chord(config));
+    chord.map_or_else(String::new, |chord| chord.label())
+}
+
 impl Row {
     pub fn chord(&self, config: &AppConfig) -> Option<Chord> {
         let stored = config.extra.get("hotkeys");
@@ -110,6 +121,8 @@ impl Row {
             })
         } else if Some(chord) == parse("Cmd+,").as_ref() {
             Some("Other apps need that one. Try another, or Esc")
+        } else if chord.hotkey().is_none() {
+            Some("Can’t use that key. Try another, or Esc")
         } else {
             None
         }
@@ -241,6 +254,18 @@ impl Chord {
 
     pub fn is_usable(&self) -> bool {
         parse(&self.stored()).as_ref() == Some(self)
+    }
+
+    pub fn hotkey(&self) -> Option<HotKey> {
+        let chord = self.clone().unshifted();
+        let key = chord.key.parse::<HotKey>().ok()?.key;
+        let held = chord.modifiers;
+        let mut modifiers = HotKeyModifiers::empty();
+        modifiers.set(HotKeyModifiers::CONTROL, held.control);
+        modifiers.set(HotKeyModifiers::ALT, held.alt);
+        modifiers.set(HotKeyModifiers::SHIFT, held.shift);
+        modifiers.set(HotKeyModifiers::META, held.platform);
+        Some(HotKey::new(Some(modifiers), key))
     }
 
     fn unshifted(mut self) -> Self {
@@ -453,6 +478,38 @@ mod tests {
         assert!(text.ends_with("Record and Copy."), "{text}");
         let old_default = config(r#"{"global":{"preferences":"Cmd+,"}}"#);
         assert!(all[4].chord(&old_default).is_none());
+    }
+
+    #[test]
+    fn the_system_gets_the_same_keys() {
+        use global_hotkey::hotkey::Code;
+        let main = if MAC {
+            HotKeyModifiers::META
+        } else {
+            HotKeyModifiers::CONTROL
+        };
+        let shift = HotKeyModifiers::SHIFT;
+        for (text, modifiers, key) in [
+            ("Cmd+Shift+S", main | shift, Code::KeyS),
+            ("Cmd+Plus", main | shift, Code::Equal),
+            ("Alt+!", HotKeyModifiers::ALT | shift, Code::Digit1),
+            ("Cmd+Return", main, Code::Enter),
+            ("F5", HotKeyModifiers::empty(), Code::F5),
+        ] {
+            let hotkey = parse(text).unwrap().hotkey();
+            assert_eq!(hotkey, Some(HotKey::new(Some(modifiers), key)), "{text}");
+        }
+        for key in "`1234567890-=[]\\;',./abcdefghijklmnopqrstuvwxyz".chars() {
+            assert!(parse(&key.to_string()).unwrap().hotkey().is_some(), "{key}");
+        }
+        for key in
+            "escape enter space tab backspace delete left right up down home end pageup pagedown"
+                .split(' ')
+        {
+            assert!(parse(key).unwrap().hotkey().is_some(), "{key}");
+        }
+        let unknown = parse("Cmd+é").unwrap();
+        assert!(rows()[0].refuse(&unknown).is_some());
     }
 
     #[test]

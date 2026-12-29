@@ -21,6 +21,7 @@ use super::shortcuts::Command;
 use super::timing::{DragTimes, ms};
 use super::tools::{self, Pen, TEXT_SIZE, Tool};
 use crate::look::{Look, MONO};
+use crate::notices;
 
 const LABEL_OFFSET: Point<Pixels> = point(px(28.), px(-12.));
 const TEXT_LINE: Pixels = px(TEXT_SIZE * 1.2);
@@ -111,6 +112,21 @@ impl ScreenView {
             cx.notify();
             change(session, cx)
         })
+    }
+
+    fn select(&self, region: Bounds<Pixels>, cx: &mut App) {
+        let screen = self.screen.clone();
+        self.change(cx, |session, _| {
+            session.selection = Some(Selection {
+                screen,
+                region,
+                drawing: Drawing::default(),
+            });
+        });
+    }
+
+    pub fn select_all(&self, cx: &mut App) {
+        self.select(Bounds::new(Point::default(), self.screen.size), cx);
     }
 
     pub fn press(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -309,14 +325,7 @@ impl ScreenView {
         let what = match self.drag.take() {
             Some(Drag::Select { region, .. }) => {
                 if geometry::is_selection(region) {
-                    let screen = self.screen.clone();
-                    self.change(cx, |session, _| {
-                        session.selection = Some(Selection {
-                            screen,
-                            region,
-                            drawing: Drawing::default(),
-                        });
-                    });
+                    self.select(region, cx);
                 }
                 "selecting"
             }
@@ -489,7 +498,8 @@ impl ScreenView {
         cx.spawn_in(window, async move |view, cx| {
             let done = done.await;
             let _ = view.update_in(cx, |view, window, cx| match done {
-                Ok(()) => {
+                Ok(notice) => {
+                    notices::show(&notice, cx);
                     eprintln!("[timing] {goal:?} finished: {:.1} ms", ms(started));
                     super::close(cx);
                 }

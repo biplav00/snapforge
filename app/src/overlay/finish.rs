@@ -8,6 +8,8 @@ use snapforge_core::screenshot::{SavePrerenderedRequest, save_prerendered};
 use snapforge_storage::clipboard::copy_image_to_clipboard;
 use snapforge_storage::config::AppConfig;
 
+use crate::notices::Notice;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Goal {
     Copy,
@@ -15,22 +17,31 @@ pub enum Goal {
 }
 
 impl Goal {
-    pub fn run(self, image: RgbaImage, config: &AppConfig) -> Result<(), String> {
+    pub fn run(self, image: RgbaImage, config: &AppConfig) -> Result<Notice, String> {
         match self {
-            Goal::Copy => copy_image_to_clipboard(&image).map_err(|error| {
-                tracing::error!("Could not copy: {error}");
-                "Another app may be using the clipboard.".into()
-            }),
+            Goal::Copy => match copy_image_to_clipboard(&image) {
+                Ok(()) => Ok(Notice::Copied),
+                Err(error) => {
+                    tracing::error!("Could not copy: {error}");
+                    Err("Another app may be using the clipboard.".into())
+                }
+            },
             Goal::Save => {
                 let request = request(image, config, jiff::ZonedDateTime::now().datetime());
                 let saved = save_prerendered(request).map_err(|error| {
                     tracing::error!("Could not save: {error}");
                     reason(&error)
                 })?;
-                if let Some(name) = saved.saved_path.as_deref().and_then(Path::file_name) {
-                    tracing::info!("Saved {}", name.display());
-                }
-                Ok(())
+                let file = saved.saved_path.as_deref().and_then(Path::file_name);
+                let file = file.unwrap_or_default().display().to_string();
+                tracing::info!("Saved {file}");
+                Ok(match saved.clipboard_error {
+                    Some(_) => Notice::SavedNotCopied,
+                    None => Notice::Saved {
+                        file,
+                        copied: config.auto_copy_clipboard,
+                    },
+                })
             }
         }
     }

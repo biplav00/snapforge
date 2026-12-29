@@ -4,6 +4,7 @@ use gpui::{
 
 use super::Preferences;
 use super::form::{frame, heading};
+use crate::hotkeys::{self, Pause};
 use crate::look::{HEIGHT, Look, MONO, RADIUS};
 use crate::overlay::shortcuts::{Chord, clash, rows};
 use crate::windows::controls::{Fill, cell, enabled};
@@ -14,6 +15,7 @@ pub struct Recording {
     row: usize,
     help: Option<&'static str>,
     _keys: Subscription,
+    _pause: Option<Pause>,
 }
 
 fn title(section: &str) -> &'static str {
@@ -58,6 +60,7 @@ impl Preferences {
             row,
             help: None,
             _keys: keys,
+            _pause: hotkeys::pause(cx),
         });
         cx.notify();
     }

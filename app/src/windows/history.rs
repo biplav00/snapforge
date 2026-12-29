@@ -4,7 +4,7 @@ mod tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -21,16 +21,12 @@ use snapforge_storage::history::{HistoryEntry, ScreenshotHistory, is_incomplete_
 use super::controls::{Dropdown, Fill, Picked, cell, disabled, enabled, field, fill};
 use super::{Content, Theme, look};
 use crate::look::{HEIGHT, Look, RADIUS};
-use crate::overlay;
 use crate::overlay::picture::to_gpui;
+use crate::overlay::shortcuts::screenshot_label;
+use crate::overlay::{self, Area};
 
 const TYPES: &[&str] = &["All types", "Screenshots", "Recordings"];
 const PLAY: &[u8] = include_bytes!("../../assets/icons/play.svg");
-const SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "⌃⌥S"
-} else {
-    "Ctrl+Alt+S"
-};
 const THUMBNAIL_WAIT: Duration = Duration::from_secs(10);
 
 type Copy = fn(&RgbaImage) -> Result<(), ClipboardError>;
@@ -335,12 +331,7 @@ impl History {
 
     fn take_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.remove_window();
-        cx.spawn(async move |_, cx| {
-            let gone = Duration::from_millis(150);
-            cx.background_executor().timer(gone).await;
-            cx.update(|cx| overlay::open(Instant::now(), cx));
-        })
-        .detach();
+        overlay::open_after_fade(Area::Choose, cx);
     }
 
     fn query(&self, cx: &Context<Self>) -> String {
@@ -478,11 +469,12 @@ impl History {
             ));
         }
         if self.items.is_empty() {
+            let shortcut = screenshot_label(&cx.global::<Theme>().0);
             let button = enabled(cell("Take a screenshot", look), Fill::Solid, look)
                 .on_click(cx.listener(|view, _, window, cx| view.take_screenshot(window, cx)));
             return Some(middle(
                 "Nothing captured yet",
-                format!("Press {SHORTCUT} to take a screenshot."),
+                format!("Press {shortcut} to take a screenshot."),
                 button.child("Take a screenshot"),
                 look,
             ));

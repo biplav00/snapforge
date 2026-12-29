@@ -7,6 +7,7 @@ use gpui::{
 use snapforge_capture::capture;
 use snapforge_storage::config::AppConfig;
 
+use super::Area;
 use crate::look::{FONT, HEIGHT, Look, RADIUS};
 
 #[derive(Debug, Clone, Copy)]
@@ -54,7 +55,7 @@ impl MessageView {
                 .spawn(async move |cx| {
                     let gone = Duration::from_millis(150);
                     cx.background_executor().timer(gone).await;
-                    cx.update(|cx| super::open(Instant::now(), cx));
+                    cx.update(|cx| super::open(Instant::now(), Area::Choose, cx));
                 })
                 .detach(),
         }

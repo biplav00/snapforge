@@ -69,10 +69,36 @@ impl Global for Open {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(Open::default());
+    cx.set_global(Theme(load_settings()));
 }
 
 pub fn look(window: &Window, cx: &App) -> Look {
     Look::new(&cx.global::<Theme>().0, window)
+}
+
+pub fn load_settings() -> AppConfig {
+    AppConfig::load().unwrap_or_else(|error| {
+        tracing::error!("Could not read the settings: {error}");
+        AppConfig::default()
+    })
+}
+
+pub fn may_quit(cx: &mut App) -> bool {
+    let open: Vec<_> = cx.global::<Open>().0.values().flatten().copied().collect();
+    let frames = open.iter().filter_map(AnyWindowHandle::downcast::<Frame>);
+    let mut may_quit = true;
+    for frame in frames {
+        let closes = frame.update(cx, |frame, window, cx| {
+            let closes = (frame.may_close)(window, cx);
+            if !closes {
+                cx.activate(true);
+                window.activate_window();
+            }
+            closes
+        });
+        may_quit &= closes.unwrap_or(true);
+    }
+    may_quit
 }
 
 pub fn show(kind: Kind, cx: &mut App) {
@@ -88,11 +114,7 @@ pub fn show(kind: Kind, cx: &mut App) {
         None => {}
     }
     cx.global_mut::<Open>().0.insert(kind, None);
-    let config = AppConfig::load().unwrap_or_else(|error| {
-        tracing::error!("Could not read the settings: {error}");
-        AppConfig::default()
-    });
-    cx.set_global(Theme(config));
+    cx.set_global(Theme(load_settings()));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, kind.size(), cx)),
         window_min_size: Some(size(px(560.), px(400.))),

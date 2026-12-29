@@ -10,7 +10,7 @@ use tempfile::TempDir;
 
 use super::{PAGES, Page, Preferences};
 use crate::logs::{Log, Logs};
-use crate::windows::{Frame, Kind, Theme};
+use crate::windows::{Frame, Kind, Open, Theme, may_quit};
 
 const CMD: &str = if cfg!(target_os = "macos") {
     "cmd"
@@ -245,6 +245,21 @@ fn tabbing_down_the_shortcuts_scrolls_them_into_view(cx: &mut TestAppContext) {
         assert_eq!(view.changes.last(), focused.as_ref());
         assert!(view.scroll.offset().y < px(-300.), "{:?}", view.scroll);
     });
+}
+
+#[gpui::test]
+fn quitting_with_changes_asks_first(cx: &mut TestAppContext) {
+    let mut test = open("{}", cx);
+    test.cx.update(|window, cx| {
+        let window = Some(window.window_handle());
+        cx.set_global(Open([(Kind::Preferences, window)].into()));
+    });
+    assert!(test.cx.cx.update(may_quit), "asked with nothing to save");
+    test.click(571., 301.);
+    assert!(!test.cx.cx.update(may_quit));
+    test.cx.simulate_prompt_answer("Don’t save");
+    test.cx.run_until_parked();
+    assert!(test.cx.cx.update(may_quit));
 }
 
 #[gpui::test]
